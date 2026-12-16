@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="title">NEON SKY · 도시 날씨·미세먼지</title>
+<meta name="description" data-i18n-attr="content:metaDesc" content="도시의 랜드마크 사진 위에 미세먼지(PM10·PM2.5), 습도, 시간별 날씨, 그 도시의 주요 산업과 특산물을 보여주는 날씨 웹앱">
+<meta name="theme-color" content="#0b0d14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NEON SKY">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta property="og:title" content="NEON SKY · 도시 날씨·미세먼지">
+<meta property="og:description" content="랜드마크와 함께 보는 우리 동네 미세먼지·습도·시간별 날씨">
+<meta property="og:image" content="icons/icon-512.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
+<link rel="preconnect" href="https://air-quality-api.open-meteo.com" crossorigin>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://thumb.wikimedia.org">
+<link rel="preconnect" href="https://commons.wikimedia.org">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 랜드마크 배경 -->
+<div class="bg" aria-hidden="true"><img id="bgPrev" class="prev" alt=""><img id="bgImg" alt=""></div>
+<div class="shade" aria-hidden="true"></div>
+
+<!-- 배경 전체 보기 (맨 위에서 더 당기면) -->
+<div class="bgui" id="bgUI" aria-hidden="true">
+  <div class="bgui-top"><button class="btn ghost sm" id="bgBack" data-i18n="bgBack">↓ 돌아가기</button></div>
+  <div class="bgui-bot">
+    <div class="bgui-txt"><small id="bgCity"></small><b id="bgName"></b><span id="bgCredit"></span></div>
+    <div class="bgui-nav"><button class="vnav2" id="bgPrevBtn" data-i18n-attr="aria-label:prevPhoto" aria-label="이전 사진">‹</button><span id="bgCount"></span><button class="vnav2" id="bgNextBtn" data-i18n-attr="aria-label:nextPhoto" aria-label="다음 사진">›</button></div>
+  </div>
+</div>
+<div class="pullhint" id="pullHint" aria-hidden="true"><span>↓</span> <span data-i18n="pullHint">맨 위에서 더 당기면 배경 사진 전체 보기</span></div>
+
+<header class="bar">
+  <div class="brand">NEON<b>SKY</b></div>
+  <div class="actions">
+    <button class="btn ghost" id="installBtn" hidden data-i18n="install">설치</button>
+    <button class="btn ghost" id="widgetBtn" data-i18n="widget" data-i18n-attr="title:widgetTip" title="바탕화면에 띄워둘 작은 창">위젯</button>
+    <button class="btn ghost" id="shareBtn" data-i18n="share">공유</button>
+    <button class="btn ghost" id="openApp" data-i18n-attr="title:openBig,aria-label:openBig" title="큰 화면으로 열기">↗</button>
+    <button class="btn ghost" id="refreshBtn" data-i18n-attr="aria-label:refresh,title:refresh" aria-label="새로고침">↻</button>
+    <button class="btn ghost langbtn" id="langBtn" data-i18n-attr="aria-label:language,title:language" aria-label="언어"><span aria-hidden="true">🌐</span> <span id="langName">한국어</span></button>
+    <button class="btn solid" id="openSettings" data-i18n="changePlace">지역 변경</button>
+  </div>
+</header>
+
+<nav class="chips" id="chips" data-i18n-attr="aria-label:savedPlaces" aria-label="저장된 지역"></nav>
+
+<!-- ───── 도시 포스터 + 현재 날씨 ───── -->
+<section class="hero wrap">
+  <div class="where">
+    <p class="kicker"><span id="country">—</span><span class="dot">·</span><span class="lm">📍 <span id="landmark" data-i18n="landmark">랜드마크</span></span><button class="bgopen" id="bgOpen" data-i18n-attr="aria-label:bgView,title:bgView" aria-label="배경 전체 보기">⤢</button><span class="lmnav" id="lmNav" hidden><button class="lmbtn" id="lmPrev" data-i18n-attr="aria-label:prevLandmark,title:prevLandmark" aria-label="이전 랜드마크">‹</button><span class="lmcount" id="lmCount"></span><button class="lmbtn" id="lmNext" data-i18n-attr="aria-label:nextLandmark,title:nextLandmark" aria-label="다음 랜드마크">›</button></span></p>
+    <h1 class="city-en" id="cityEn">NEON SKY</h1>
+    <p class="city-ko"><span id="cityKo" data-i18n="setPlace">지역을 설정하세요</span> <small id="placeSub"></small></p>
+    <ul class="glance" id="glance"></ul>
+  </div>
+
+  <div class="now" aria-live="polite">
+    <div class="now-top">
+      <div class="wicon" id="nowIcon"></div>
+      <div class="temp"><span id="nowTemp">--</span><sup>°</sup></div>
+    </div>
+    <div class="desc" id="nowDesc" data-i18n="loading">불러오는 중…</div>
+    <div class="nowline">
+      <span><span data-i18n="feels">체감</span> <b id="feels">--°</b></span>
+      <span><span data-i18n="low">최저</span> <b id="tmin">--°</b> / <span data-i18n="high">최고</span> <b id="tmax">--°</b></span>
+      <span><span data-i18n="wind">바람</span> <b id="wind">--</b></span>
+      <span><span data-i18n="rain">강수</span> <b id="pop">--%</b></span>
+    </div>
+    <div class="quick">
+      <div class="q q-dust" id="qDust"><div class="qtop"><div><small data-i18n="dust">미세먼지</small><b>--</b></div><span class="qface" id="qFace" aria-hidden="true"></span></div><span class="qbar" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
+      <div class="q q-hum" id="qHumBox"><div class="qtop"><div><small data-i18n="humidity">습도</small><b id="qHum">--%</b></div><span class="qface qdrop" id="qDrop" aria-hidden="true"></span></div><span class="qhbar" aria-hidden="true"><i id="qHumMark"></i></span></div>
+    </div>
+    <div class="whours" id="wHours"></div>
+  </div>
+</section>
+
+<main class="wrap grid">
+
+  <!-- 시간별 -->
+  <section class="card hourly-card">
+    <div class="chead"><h2 data-i18n="hourly">시간별 예보</h2><span class="muted" id="updated">--:--</span></div>
+    <div class="hscroll" id="hscroll">
+      <div class="htrack" dir="ltr">
+        <svg class="tline" id="tline" aria-hidden="true"></svg>
+        <div class="hcells" id="hcells"></div>
+      </div>
+    </div>
+    <div class="hfoot">
+      <button class="btn ghost sm" id="hPrev" data-i18n-attr="aria-label:prevHours" aria-label="이전 시간">‹</button>
+      <span class="legend"><i class="g1"></i><span data-i18n="g0">좋음</span> <i class="g2"></i><span data-i18n="g1">보통</span> <i class="g3"></i><span data-i18n="g2">나쁨</span> <i class="g4"></i><span data-i18n="g3">매우나쁨</span> <em data-i18n="barNote">(아래 막대 = 미세먼지)</em></span>
+      <button class="btn ghost sm" id="hNext" data-i18n-attr="aria-label:nextHours" aria-label="다음 시간">›</button>
+    </div>
+  </section>
+
+  <!-- 미세먼지 -->
+  <section class="card dust">
+    <div class="chead"><h2 data-i18n="dust">미세먼지</h2><span class="muted" data-i18n="dustStd">환경부 예보 등급</span></div>
+    <div class="dhero" id="dHero">
+      <span class="dface" id="dFace" aria-hidden="true"></span>
+      <div class="dgrade"><b id="dGrade">--</b><small id="dBasis"></small></div>
+      <span class="dscale" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    </div>
+    <div class="pm">
+      <div class="pmrow" id="r10">
+        <div class="pmname"><span data-i18n="dust">미세먼지</span> <small>PM10</small></div>
+        <div class="pmval"><b>--</b><small>㎍/㎥</small></div>
+        <span class="badge">--</span>
+        <div class="meter"><i></i></div>
+      </div>
+      <div class="pmrow" id="r25">
+        <div class="pmname"><span data-i18n="ultrafine">초미세먼지</span> <small>PM2.5</small></div>
+        <div class="pmval"><b>--</b><small>㎍/㎥</small></div>
+        <span class="badge">--</span>
+        <div class="meter"><i></i></div>
+      </div>
+    </div>
+    <p class="advice" id="dustTip">—</p>
+    <div class="strip" id="dStrip"></div>
+    <h3 class="lifeh" data-i18n="lifeTitle">생활 지수</h3>
+    <ul class="life" id="dLife"></ul>
+    <p class="fine" id="scaleNote"></p>
+  </section>
+
+  <!-- 습도 -->
+  <section class="card hum">
+    <div class="chead"><h2 data-i18n="humidity">습도</h2><span class="muted" data-i18n="humSub">지상 2m 상대습도</span></div>
+    <div class="humwrap">
+      <div class="bignum"><span id="hum">--</span><small>%</small></div>
+      <div class="humbar"><div class="zone"></div><i id="humMark"></i></div>
+      <div class="humlabels"><span data-i18n="dry">건조</span><span data-i18n="comfy">쾌적 40–60%</span><span data-i18n="humid">습함</span></div>
+    </div>
+    <p class="advice" id="humTip">—</p>
+    <div class="strip hstrip" id="hStrip"></div>
+    <h3 class="lifeh" data-i18n="lifeTitle">생활 지수</h3>
+    <ul class="life life3" id="hLife"></ul>
+  </section>
+
+  <!-- 도시 정보 -->
+  <section class="card city-card">
+    <div class="chead"><h2 id="cityTitle" data-i18n="thisArea">이 도시는</h2><a class="muted link" id="wikiLink" href="#" target="_blank" rel="noopener" data-i18n="wikiMore">위키백과에서 더 보기 ↗</a></div>
+    <div id="cityInfo" class="cityinfo"></div>
+  </section>
+
+  <!-- 주변 명소 + 지도 -->
+  <section class="card near-card">
+    <div class="chead"><h2 data-i18n="nearby">주변 명소</h2><span class="muted" id="nearSrc" data-i18n="nearSrc">위키데이터 · 전 세계 인지도 순</span></div>
+    <div class="nearwrap">
+      <div class="mapbox"><div id="mainMap" class="map"></div></div>
+      <ol class="nearlist" id="nearList"><li class="muted" data-i18n="findingNear">주변 명소를 찾는 중…</li></ol>
+    </div>
+  </section>
+
+  <!-- 여행자·현지인 추천 -->
+  <section class="card tips-card">
+    <div class="chead"><h2 data-i18n="tips">여행자 · 현지인 추천</h2><a class="muted link" id="tipsLink" href="#" target="_blank" rel="noopener" hidden data-i18n="original">원문 ↗</a></div>
+    <div class="tabs" role="tablist" id="tipTabs">
+      <button role="tab" class="tab on" data-k="See" aria-selected="true" data-i18n="see">볼거리</button>
+      <button role="tab" class="tab" data-k="Do" aria-selected="false" data-i18n="do">할거리</button>
+      <button role="tab" class="tab" data-k="Eat" aria-selected="false" data-i18n="eat">먹거리</button>
+    </div>
+    <ul class="tiplist" id="tipList"><li class="muted" data-i18n="findingTips">추천을 찾는 중…</li></ul>
+    <p class="fine" id="tipsNote"><span data-i18n="tipsNote">위키보이지(여행자·현지인이 함께 쓰는 여행 가이드)의 추천 목록이에요.</span> <a id="tipsTr" href="#" target="_blank" rel="noopener" data-i18n="viewTranslated">번역해서 보기 ↗</a></p>
+  </section>
+
+  <div class="err" id="err" role="alert"></div>
+</main>
+
+<footer class="foot wrap">
+  <p id="photoCredit" class="credit"></p>
+  <p><button class="linkbtn" id="footDiag" data-i18n="footDiag">🔧 사진·지도가 안 보이나요? 연결 점검</button></p>
+  <p id="footWx"></p>
+  <p id="footCr"></p>
+</footer>
+
+<!-- ───── 지역 설정 시트 ───── -->
+<div class="sheet-bg" id="sheetBg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="chead">
+      <h2 id="sheetTitle" data-i18n="changePlace">지역 변경</h2>
+      <button class="btn ghost sm" id="closeSheet" data-i18n-attr="aria-label:close" aria-label="닫기">✕</button>
+    </div>
+
+    <form class="search" id="searchForm">
+      <input type="search" id="q" data-i18n-attr="placeholder:searchPh,aria-label:search" placeholder="도시·동네 이름 (예: 부천, 충칭, Milano)" autocomplete="off" enterkeyhint="search">
+      <button class="btn solid" type="submit" data-i18n="search">검색</button>
+      <button class="btn ghost" type="button" id="gpsBtn" data-i18n="myLoc">⌖ 현재 위치</button>
+    </form>
+    <div class="results" id="results"></div>
+    <div class="history" id="history" hidden></div>
+
+    <p class="hint" data-i18n="picks">추천 도시</p>
+    <div class="picks" id="picks"></div>
+
+    <p class="hint" data-i18n="mapHint">또는 지도를 눌러 위치를 고른 뒤 아래 "이 위치로 보기"를 누르세요.</p>
+    <div class="mapbox"><div id="map" class="map"></div></div>
+
+    <div class="pick" id="pickRow" hidden>
+      <span id="pickInfo" class="muted"></span>
+      <input type="text" id="pickName" data-i18n-attr="placeholder:pickPh" placeholder="이름 (예: 우리집, 회사)" maxlength="24">
+      <button class="btn solid" id="savePick" data-i18n="viewHere">이 위치로 보기 →</button>
+    </div>
+
+    <h3 class="sub" data-i18n="saved">저장된 지역</h3>
+    <ul class="saved" id="savedList"></ul>
+
+    <details class="gm" id="diag">
+      <summary data-i18n="diagTitle">🔧 연결 점검 (사진·지도가 안 보일 때)</summary>
+      <p class="hint" data-i18n="diagHint">날씨·사진·지도 서버에 하나씩 접속해 보고 어디서 막혔는지 알려줘요.</p>
+      <div class="search"><button class="btn solid" id="diagBtn" type="button" data-i18n="diagStart">점검 시작</button><button class="btn ghost" id="diagCopy" type="button" hidden data-i18n="diagCopy">결과 복사</button></div>
+      <ul class="diag" id="diagOut"></ul>
+    </details>
+
+    <details class="gm">
+      <summary data-i18n="gTitle">Google 지도로 바꾸기 (선택)</summary>
+      <p class="hint" data-i18n="gHint">Google Maps JavaScript API 키를 넣으면 이 기기에서만 지도가 Google 지도로 바뀝니다.</p>
+      <div class="search">
+        <input type="text" id="gkey" placeholder="AIza…" autocomplete="off">
+        <button class="btn solid" id="saveKey" type="button" data-i18n="apply">적용</button>
+        <button class="btn ghost" id="clearKey" type="button" data-i18n="clear">지우기</button>
+      </div>
+    </details>
+  </div>
+</div>
+
+<!-- ───── 언어 선택 시트 ───── -->
+<div class="sheet-bg" id="langBg" hidden>
+  <div class="sheet langsheet" role="dialog" aria-modal="true" aria-labelledby="langTitle">
+    <div class="chead">
+      <h2 id="langTitle" data-i18n="langTitle">언어 · 나라 선택</h2>
+      <button class="btn ghost sm" id="closeLang" data-i18n-attr="aria-label:close" aria-label="닫기">✕</button>
+    </div>
+    <p class="hint" data-i18n="langHint">나라나 언어를 고르면 앱 전체가 그 언어로 바뀌어요.</p>
+    <div class="search"><input type="search" id="langQ" autocomplete="off" aria-label="filter" placeholder="🔍 Korea · 日本 · Deutsch · Brasil …"></div>
+    <button class="langauto" id="langAuto" data-code="auto"><span data-i18n="autoLang">기기 언어 따르기</span></button>
+    <div id="langList" class="langlist"></div>
+  </div>
+</div>
+
+<!-- ───── 사진 크게 보기 ───── -->
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="vName">
+  <div class="vbg" id="vBg" aria-hidden="true"></div>
+  <div class="vstage" id="vStage"><img id="vImg" alt=""></div>
+  <div class="vtop"><span class="vkind" id="vKind"></span><span class="vcount" id="vCount"></span>
+    <button class="btn ghost sm vclose" id="vClose" data-i18n-attr="aria-label:close" aria-label="닫기">✕</button></div>
+  <button class="vnav vprev" id="vPrev" data-i18n-attr="aria-label:prevPhoto" aria-label="이전 사진">‹</button>
+  <button class="vnav vnext" id="vNext" data-i18n-attr="aria-label:nextPhoto" aria-label="다음 사진">›</button>
+  <div class="vbot">
+    <div class="vtext"><b id="vName"></b><small id="vCredit"></small></div>
+    <button class="btn solid" id="vSetBg" data-i18n="setBg">배경으로 설정</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script src="i18n.js"></script>
+<!--LANG-BOOT--><script>
+/* 언어 사전은 고른 언어 + 영어(예비)만 받아요 (50개 언어 전부 받지 않아 가벼움) */
+(function(){
+  var L = window.NEON_LANG, s = null, u = null;
+  try{ s = JSON.parse(localStorage.getItem('neon_lang') || 'null'); }catch(e){}
+  try{ u = new URLSearchParams(location.search).get('lang'); }catch(e){}
+  var c = L.pickLang([u]) || (s && s !== 'auto' ? L.pickLang([s]) : null) || L.pickLang(navigator.languages || [navigator.language]) || 'en';
+  document.write('<script src="lang/en.js"><\/script>' + (c !== 'en' ? '<script src="lang/' + c + '.js"><\/script>' : ''));
+})();
+</script><!--/LANG-BOOT-->
+<script src="cities.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

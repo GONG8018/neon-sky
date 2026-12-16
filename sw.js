@@ -1,0 +1,46 @@
+/* NEON SKY 서비스 워커
+   - 앱 화면 파일은 미리 저장해 두고(오프라인에서도 열림)
+   - 날씨 데이터는 서비스워커가 저장하지 않고, 앱이 지역별 마지막 값을 시각과 함께 보여줍니다.
+   - 지도 타일(OpenFreeMap)은 브라우저 기본 캐시에 맡깁니다. */
+const VERSION = 'neon-sky-v19';
+const PHOTO_MAX = 80;   // 사진 캐시가 끝없이 커지지 않게 (약 30~40MB 이내)
+// 처음 설치할 때는 앱 뼈대만 (지도 프로그램·다른 언어 사전은 처음 쓸 때 저장)
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'cities.js', 'i18n.js', 'lang/en.js', 'lang/ko.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => !k.startsWith(VERSION)).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if(e.request.method !== 'GET') return;
+
+  // 날씨·대기질 API는 건드리지 않음 → 끊겼을 때 앱이 '저장된 값 (시각)'으로 정확히 표시
+  // 글꼴·배경 사진: 캐시 우선 (한 번 받은 사진은 다시 받지 않음)
+  if(/fonts\.(googleapis|gstatic)\.com$|^cdn\.jsdelivr\.net$|^(upload|thumb)\.wikimedia\.org$/.test(url.hostname)){
+    e.respondWith(caches.match(e.request).then(m => m || fetch(e.request).then(r => {
+      if(r.ok || r.type === 'opaque'){
+        const copy = r.clone();
+        caches.open(VERSION + '-fonts').then(c => c.put(e.request, copy).then(() => c.keys()).then(ks => {
+          if(ks.length > PHOTO_MAX) return Promise.all(ks.slice(0, ks.length - PHOTO_MAX).map(k => c.delete(k)));
+        }));
+      }
+      return r;
+    })));
+    return;
+  }
+  // 내 사이트 파일: 캐시 먼저 보여주고 뒤에서 갱신
+  if(url.origin === location.origin){
+    // 위젯 모드(?widget=1)·공유 링크(?lat=..)도 오프라인에서 열리도록 화면 요청은 주소 뒤 ?를 무시
+    const nav = e.request.mode === 'navigate';
+    e.respondWith(caches.match(e.request, {ignoreSearch: nav}).then(m => {
+      const net = fetch(e.request).then(r => { if(r.ok){ const copy = r.clone(); caches.open(VERSION).then(c => c.put(nav ? url.origin + url.pathname : e.request, copy)); } return r; })
+        .catch(() => m || Response.error());
+      return m || net;
+    }));
+  }
+});

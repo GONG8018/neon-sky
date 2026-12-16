@@ -1,0 +1,39 @@
+{
+  "name": "NEON SKY · 날씨·미세먼지",
+  "short_name": "NEON SKY",
+  "description": "랜드마크와 함께 보는 도시 날씨·미세먼지",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "shortcuts": [
+    {
+      "name": "위젯 모드 (작은 창)",
+      "short_name": "위젯",
+      "url": "./?widget=1"
+    }
+  ],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "id": "./"
+}

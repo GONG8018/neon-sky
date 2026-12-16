@@ -1,0 +1,1617 @@
+/* ═══════════════════════════════════════════════
+   NEON SKY — 앱 로직
+   1. 설정·저장소           2. 공통 도구·API
+   3. 도시 매칭·배경 사진     4. 주변 명소(위키데이터)·여행 추천(위키보이지)
+   5. 날씨 화면              6. 지도(OpenFreeMap)
+   7. 지역 설정 시트         8. 연결 점검
+   9. 공유·설치·시작
+   ═══════════════════════════════════════════════ */
+{
+const CFG = Object.assign({ defaultPlace:{name:'서울',lat:37.5665,lon:126.978}, googleMapsKey:'', refreshMinutes:30,
+  mapStyle:'https://tiles.openfreemap.org/styles/liberty' }, window.NEON_CONFIG || {});
+const CITIES = window.NEON_CITIES || [];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// 위젯 모드: 주소에 ?widget=1 이 붙으면 작은 카드만 보여줌 (바탕화면에 작게 띄우기용)
+const WIDGET = new URLSearchParams(location.search).has('widget');
+if(WIDGET) document.documentElement.classList.add('widget');
+/* ── 다국어 ── */
+const LG = window.NEON_LANG;
+const t = (k, v) => LG.t(k, v);
+const langStore = (() => { try{ return JSON.parse(localStorage.getItem('neon_lang') || 'null'); }catch(e){ return null; } })();
+const urlLang = new URLSearchParams(location.search).get('lang');
+let langChoice = langStore || 'auto';
+let LANG = LG.setLang(LG.pickLang([urlLang]) || (langStore && langStore !== 'auto' ? langStore : null) || LG.pickLang(navigator.languages || [navigator.language]) || 'en');
+const isKo = () => LANG === 'ko';
+const titleCase = s => String(s || '').toLowerCase().replace(/(^|[\s\-(.'])(\p{L})/gu, (m, p, c) => p + c.toUpperCase());
+// 브라우저가 그 언어의 시간 표기를 모르면(몽골어·크메르어 등 일부) 24시간 숫자 표기로
+const intlLang = () => { try{ return Intl.DateTimeFormat.supportedLocalesOf([LANG]).length ? LANG : 'en-GB'; }catch(e){ return 'en-GB'; } };
+const fmtHour = hr => { try{ return new Intl.DateTimeFormat(intlLang(), Object.assign({hour: 'numeric', timeZone: 'UTC'}, LANG === 'ko' ? {hourCycle: 'h23'} : {})).format(Date.UTC(2020, 0, 1, hr)); }catch(e){ return hr + ':00'; } };
+const fmtTime = d => { try{ return d.toLocaleTimeString(intlLang(), {hour: '2-digit', minute: '2-digit'}); }catch(e){ return d.toTimeString().slice(0, 5); } };
+const fmtStamp = d => { try{ return d.toLocaleString(intlLang(), {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}); }catch(e){ return d.toISOString().slice(5, 16).replace('T', ' '); } };
+
+// Wikidata 이름표(지금 언어) — 도시·랜드마크·추천 장소 이름을 그 나라 말로
+const WD_LANG = {'zh-CN': 'zh-hans', 'zh-TW': 'zh-hant', fil: 'tl'};
+async function wdLabels(ids){
+  ids = [...new Set(ids.filter(Boolean))];
+  const lang = WD_LANG[LANG] || LANG, bucket = 'wdl_' + LANG, have = store.get(bucket, {}), out = {};
+  const need = ids.filter(q => { if(have[q]) out[q] = have[q]; return !have[q]; });
+  for(let i = 0; i < need.length; i += 50){
+    try{
+      const d = await getJSON('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=labels|sitelinks' +
+        '&languages=' + lang + '|en&languagefallback=1&sitefilter=' + LG.wiki() + 'wiki&ids=' + need.slice(i, i + 50).join('|'), 12000);
+      Object.entries(d.entities || {}).forEach(([q, e]) => {
+        const l = e.labels && (e.labels[lang] || e.labels.en);
+        const sl = e.sitelinks && e.sitelinks[LG.wiki() + 'wiki'];
+        out[q] = have[q] = {l: l ? l.value : '', own: !!(e.labels && e.labels[lang]), w: sl ? sl.title : ''};
+      });
+    }catch(e){}
+  }
+  const ks = Object.keys(have); while(ks.length > 400) delete have[ks.shift()];
+  store.set(bucket, have);
+  return out;
+}
+// 자동 번역: 캐시 → 크롬/엣지 내장 번역(PC) → MyMemory(무료, 하루 한도 있음) → 실패하면 원문
+let translatorP = {}, translatorBad = false;
+const decodeEnt = s => { const d = document.createElement('textarea'); d.innerHTML = s; return d.value; };
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]);
+async function translateAll(texts, from){
+  const to = LG.mt(), src = from === 'ko' ? 'ko' : 'en';
+  if(!texts.length || to === src || (src === 'en' && LANG === 'en')) return texts.slice();
+  const bucket = 'mt_' + src + '_' + to, cache = store.get(bucket, {}), out = texts.slice();
+  const todo = [...new Set(texts.filter(s => s && !cache[s]))];
+  if(todo.length){
+    let tr = null;
+    try{
+      if('Translator' in self && !translatorBad){
+        const opt = {sourceLanguage: src, targetLanguage: LANG === 'zh-TW' ? 'zh-Hant' : LANG === 'zh-CN' ? 'zh' : to.split('-')[0]};
+        if(await withTimeout(Translator.availability(opt), 1500) === 'available') tr = await withTimeout(translatorP[bucket] ||= Translator.create(opt), 4000);
+      }
+    }catch(e){ tr = null; }
+    let failed = 0;
+    const one = async s => {
+      if(failed > 1) return;
+      let r = null;
+      if(tr){ try{ r = await withTimeout(tr.translate(s), 5000); }catch(e){ translatorBad = true; } }
+      if(!r){
+        try{
+          const d = await getJSON('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(s.slice(0, 480)) + '&langpair=' + src + '|' + to, 9000);
+          r = d && d.responseStatus == 200 && d.responseData && d.responseData.translatedText;
+          if(!r || /MYMEMORY WARNING|QUERY LENGTH|INVALID/i.test(r)) r = null;
+        }catch(e){ r = null; }
+        if(!r) failed++;
+      }
+      if(r) cache[s] = decodeEnt(stripTags(r));
+    };
+    for(let i = 0; i < todo.length && failed <= 1; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));   // 4개씩 동시에
+    const ks = Object.keys(cache); while(ks.length > 500) delete cache[ks.shift()];
+    store.set(bucket, cache);
+  }
+  return texts.map(s => cache[s] || s);
+}
+// 사진 이름: 한국어면 그대로, 다른 언어면 번역된 이름(dn)이 올 때까지 비워 둠
+const photoName = p => p.dn || (isKo() || p.mtDone ? p.name : (p.file ? '' : p.name));
+// 화면에 보여줄 도시 이름 (지금 언어)
+const cityLabel = c => isKo() ? c.ko : ((store.get('wdl_' + LANG, {})[c.q] || {}).l || titleCase(c.en));
+
+const stripTags = h => { const d = document.createElement('div'); d.innerHTML = String(h || ''); return (d.textContent || '').replace(/\s+/g, ' ').trim(); };
+
+/* ───────── 1. 설정·저장소 ───────── */
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('neon_' + k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('neon_' + k, JSON.stringify(v)); }catch(e){} }
+};
+// 오래된 캐시가 저장 공간을 다 쓰지 않게 키 개수 제한
+function cacheSet(bucket, key, val, max = 60){
+  const c = store.get(bucket, {}); c[key] = val;
+  const ks = Object.keys(c); while(ks.length > max) delete c[ks.shift()];
+  store.set(bucket, c);
+}
+const cacheGet = (bucket, key) => store.get(bucket, {})[key];
+const round4 = n => Math.round(n * 1e4) / 1e4;
+const samePlace = (a, b) => a && b && Math.abs(a.lat - b.lat) < 1e-3 && Math.abs(a.lon - b.lon) < 1e-3;
+function placeFromURL(){
+  const p = new URLSearchParams(location.search);
+  const lat = parseFloat(p.get('lat')), lon = parseFloat(p.get('lon'));
+  if(!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { name: (p.get('name') || t('sharedPlace')).slice(0, 24), lat: round4(lat), lon: round4(lon) };
+}
+let places = store.get('places', []);
+let current = placeFromURL() || store.get('current', null) || CFG.defaultPlace;
+let lastLoad = 0;
+
+/* ───────── 2. 공통 도구·API ───────── */
+async function getJSON(url, ms = 12000, opt = {}){
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), ms);
+  try{
+    const r = await fetch(url, Object.assign({signal: ctl.signal}, opt));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  }catch(e){ if(e.name === 'AbortError') throw new Error(t('timeout')); throw e; }
+  finally { clearTimeout(tm); }
+}
+const API = {
+  weather: (lat, lon) => 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
+    '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m' +
+    '&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,weather_code,is_day' +
+    '&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2&wind_speed_unit=ms',
+  air: (lat, lon, domain = 'auto') => 'https://air-quality-api.open-meteo.com/v1/air-quality?latitude=' + lat + '&longitude=' + lon +
+    '&current=pm10,pm2_5&hourly=pm10,pm2_5&timezone=auto&forecast_days=2&domains=' + domain,
+  geo: q => 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=8&language=' + LANG.split('-')[0] + '&format=json',
+  // OSM Nominatim: 사용자가 직접 누른 검색·지도 선택에만 사용 (자동완성 금지 정책), 결과는 저장해 재사용
+  nomSearch: q => 'https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=' + LANG + '&q=' + encodeURIComponent(q),
+  nomReverse: (lat, lon) => 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=' + LANG + '&lat=' + lat + '&lon=' + lon,
+  sparql: q => 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q),
+  voy: p => 'https://en.wikivoyage.org/w/api.php?format=json&origin=*&' + p
+};
+function shortName(r){
+  const a = r.address || {};
+  const big = a.city || a.county || a.town || a.province || a.state || '';
+  const small = a.suburb || a.quarter || a.neighbourhood || a.city_district || a.village || a.borough || '';
+  const n = [big, small].filter(Boolean).join(' ');
+  return (n || r.name || (r.display_name || '').split(',')[0] || t('selectedPlace')).slice(0, 24);
+}
+async function reverseInfo(lat, lon){
+  const ck = LANG + lat.toFixed(3) + ',' + lon.toFixed(3);
+  const hit = cacheGet('rev', ck); if(hit) return hit;
+  const r = await getJSON(API.nomReverse(lat, lon), 8000);
+  const info = { name: shortName(r), country: (r.address && r.address.country) || '' };
+  cacheSet('rev', ck, info, 100);
+  return info;
+}
+function showErr(msg){ const e = $('err'); e.textContent = msg || ''; e.classList.toggle('show', !!msg); }
+function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3000); }
+const josa = w => { const c = w.charCodeAt(w.length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 ? '은' : '는'; };
+
+/* ───────── 3. 도시 매칭·배경 사진 ───────── */
+function km(a, b){
+  const R = 6371, t = x => x * Math.PI / 180;
+  const dLat = t(b.lat - a.lat), dLon = t(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// 이름이 도시 별칭을 포함하면 그 도시, 아니면 반경 안에서 (거리/반경)이 가장 작은 도시
+function matchCity(p){
+  const name = (p.name || '').toLowerCase();
+  let best = null, score = Infinity;
+  for(const c of CITIES){
+    const d = km(p, c);
+    if(d > c.r * 1.6) continue;
+    const named = c.alias.some(a => name.includes(a.toLowerCase()));
+    const s = named ? -1 : d / c.r;
+    if(s < score && (named || d <= c.r)){ score = s; best = c; }
+  }
+  return best;
+}
+const cityPhotos = c => c.photos || [{file: c.photo, name: c.landmark}];
+
+// 배경 사진 크기: 화면(세로 화면이면 높이 기준)을 꽉 채우는 데 필요한 픽셀을 계산해서
+// 위키미디어 표준 크기(1280·1920·3840) 중 하나로 받아요. 데이터 절약 모드·느린 망이면 1920까지만.
+const PHOTO_W = (() => {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const need = Math.max(innerWidth, WIDGET ? 0 : (screen.width || 0), innerHeight * 1.5) * dpr * 1.08;   // 창을 키울 때를 대비해 화면 너비도 고려 (위젯 창 제외)
+  const c = navigator.connection || {};
+  const slow = c.saveData || /(^|-)(2g|3g)$/.test(c.effectiveType || '');
+  const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width || innerWidth, screen.height || innerHeight) < 600;
+  const wifi = c.type === 'wifi' || c.type === 'ethernet';
+  // 휴대폰은 데이터·속도를 위해 1920 (Android에서 와이파이로 확인되면 3840)
+  if(phone && !wifi) return need <= 1300 ? 1280 : 1920;
+  return need <= 1300 ? 1280 : (need <= 2050 || slow) ? 1920 : 3840;
+})();
+// 배경으로 쓰기에 충분히 큰 원본인지 (작은 원본을 늘리면 흐릿해져요)
+const bigEnough = m => !m || !m.w ? true : (m.w >= 1600 && m.h >= 1000) || (m.h > m.w && m.w >= 1200);
+const metaKey = f => f + '@' + PHOTO_W;
+function toMeta(ii){
+  const m = ii.extmetadata || {};
+  return { src: ii.thumburl || ii.url, page: ii.descriptionurl, w: ii.width || 0, h: ii.height || 0,
+    artist: stripTags(m.Artist && m.Artist.value).slice(0, 60) || '?',
+    license: stripTags(m.LicenseShortName && m.LicenseShortName.value) || '' };
+}
+// 여러 사진 정보를 한 번에(최대 50장) 받아 저장
+async function photoMetaBatch(files){
+  const out = {}, need = [];
+  [...new Set(files.filter(Boolean))].forEach(f => { const hit = cacheGet('photos', metaKey(f)); if(hit && hit.w) out[f] = hit; else need.push(f); });
+  for(let i = 0; i < need.length; i += 40){
+    const part = need.slice(i, i + 40);
+    const d = await getJSON('https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&prop=imageinfo' +
+      '&iiprop=url|size|extmetadata&iiextmetadatafilter=Artist|LicenseShortName&iiurlwidth=' + PHOTO_W +
+      '&titles=' + encodeURIComponent(part.map(f => 'File:' + f).join('|')), 12000);
+    const q = d.query || {}, back = {};
+    part.forEach(f => back['File:' + f] = f);
+    (q.normalized || []).forEach(n => { if(back[n.from]) back[n.to] = back[n.from]; });
+    Object.values(q.pages || {}).forEach(pg => {
+      const f = back[pg.title] || (part.length === 1 ? part[0] : null);
+      if(f && pg.imageinfo){ out[f] = toMeta(pg.imageinfo[0]); cacheSet('photos', metaKey(f), out[f], 120); }
+    });
+  }
+  return out;
+}
+async function photoMeta(file){
+  const r = await photoMetaBatch([file]);
+  if(!r[file]) throw new Error('no photo');
+  return r[file];
+}
+const thumbOf = (file, w = 160) => 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(file) + '?width=' + w;
+
+let bgToken = 0, bgFile = null, bgStatus = 'stWait';
+// 지금 사진을 뒤 레이어에 그대로 남기고, 새 사진을 위에서 천천히 겹쳐 보여줌
+let fadeTimer = null;
+function crossfadeTo(src, token){
+  const img = $('bgImg'), prev = $('bgPrev');
+  clearTimeout(fadeTimer);
+  if(img.classList.contains('on') && img.currentSrc){
+    prev.style.transform = getComputedStyle(img).transform;   // 움직이던 위치 그대로 멈춘 채
+    prev.src = img.currentSrc; prev.classList.add('on');
+  }
+  img.classList.remove('on');
+  img.style.animation = 'none'; void img.offsetWidth; img.style.animation = '';
+  img.src = src;
+  const show = () => { if(token !== bgToken) return; requestAnimationFrame(() => requestAnimationFrame(() => {
+    img.classList.add('on');
+    fadeTimer = setTimeout(() => prev.classList.remove('on', 'lq'), 1700);
+    updateBgUI();
+  })); };
+  (img.decode ? img.decode() : Promise.resolve()).then(show, show);
+}
+async function setBackground(file){
+  if(file && file === bgFile && $('bgImg').classList.contains('on')) return;
+  bgFile = file;
+  const token = ++bgToken, img = $('bgImg');
+  if(!file){ img.classList.remove('on'); $('photoCredit').textContent = ''; bgStatus = 'stNone'; return; }
+  let m;
+  try{ m = await photoMeta(file); }
+  catch(e){
+    if(token !== bgToken) return;
+    bgStatus = 'stFail'; bgFile = null;
+    $('photoCredit').innerHTML = '<span data-i18n="photoFail">' + esc(t('photoFail')) + '</span> <button class="linkbtn" id="bgRetry" data-i18n="retry">' + esc(t('retry')) + '</button>';
+    $('bgRetry').onclick = () => setBackground(file);
+    return;
+  }
+  if(token !== bgToken) return;
+  // 아직 배경이 없으면: 작은 사진(약 50KB)을 먼저 흐릿하게 보여주고 고화질로 자연스럽게 교체
+  if(!img.classList.contains('on') && !$('bgPrev').classList.contains('on') && /\/(3840|1920|1280)px-/.test(m.src)){
+    const lq = m.src.replace(/\/(3840|1920|1280)px-/, '/500px-'), pre = new Image();
+    pre.onload = () => { if(token !== bgToken || img.classList.contains('on')) return; const p = $('bgPrev'); p.src = lq; p.classList.add('on', 'lq'); };
+    pre.src = lq;
+  }
+  const tryLoad = (src, fallback) => {
+    const pre = new Image();
+    pre.onload = () => {
+      if(token !== bgToken) return;
+      crossfadeTo(src, token); bgStatus = 'stOk';
+      $('photoCredit').innerHTML = '<span data-i18n="photoBy">' + esc(t('photoBy')) + '</span> <a href="' + esc(m.page) + '" target="_blank" rel="noopener">' + esc(m.artist) + '</a>' +
+        (m.license ? ' · ' + esc(m.license) : '') + ' · Wikimedia Commons';
+    };
+    pre.onerror = () => {
+      if(token !== bgToken) return;
+      if(fallback){ tryLoad(fallback, null); return; }
+      bgStatus = 'stFail'; bgFile = null;
+      $('photoCredit').innerHTML = '<span data-i18n="photoBlocked">' + esc(t('photoBlocked')) + '</span> <button class="linkbtn" id="bgRetry" data-i18n="retry">' + esc(t('retry')) + '</button>';
+      $('bgRetry').onclick = () => setBackground(file);
+    };
+    pre.src = src;
+  };
+  tryLoad(m.src, /\/(3840|1920)px-/.test(m.src) ? m.src.replace(/\/(3840|1920)px-/, '/1280px-') : null);  // 큰 사진이 실패하면 작은 사진으로
+}
+
+// 배경 랜드마크 넘기기 (도시 사진 + 부족하면 주변 명소 사진으로 10장까지)
+const PHOTO_TARGET = 10;
+// 고화질 기준: 긴 변 2400px 이상 + 짧은 변 1300px 이상 (큰 화면에서도 또렷)
+const hiRes = m => !!(m && m.w && Math.max(m.w, m.h) >= 2400 && Math.min(m.w, m.h) >= 1300);
+const goodRes = m => !!(m && m.w && Math.max(m.w, m.h) >= 2000);
+let curPhotos = [], photoIdx = 0, photoTimer = null, photoGen = 0, refineSeq = 0, shownGen = -1;
+let basePhotos = [], sightPool = [], hqPool = [], pinnedPhotos = [];
+function updateNav(){
+  $('lmNav').hidden = curPhotos.length < 2;
+  $('lmCount').textContent = curPhotos.length ? (photoIdx + 1) + '/' + curPhotos.length : '';
+}
+function setPhotos(list){
+  photoGen++; sightPool = []; hqPool = []; pinnedPhotos = [];
+  basePhotos = list.filter(p => p && p.file);
+  curPhotos = basePhotos.slice();
+  photoIdx = 0; updateNav();
+  clearInterval(photoTimer);
+  if(curPhotos.length){ $('landmark').textContent = photoName(curPhotos[0]); refinePhotos(); }   // 크기 확인 후 첫 사진 표시
+  else setBackground(null);
+  if(current && isFinite(current.lat)) findHQ(current.lat, current.lon, photoGen);
+}
+// 주변 명소 사진 후보 (품질 확인 후 모자란 만큼 채움)
+function offerSights(list){
+  sightPool = list.slice(0, 24).map(x => ({file: x.file, name: x.name, dn: x.name, sight: true}));
+  if(!curPhotos.length){ curPhotos = sightPool.slice(0, PHOTO_TARGET); photoIdx = 0; updateNav(); }
+  refinePhotos();
+}
+/* 위키미디어 공용의 '우수 사진(Quality images)·특집 사진(Featured pictures)' 가운데
+   그 도시 8km 안에서 찍은 가로 2400px 이상 사진을 찾아 고화질 후보로 씀 */
+const HQ_BAD = /(interior|inside|innen|ceiling|organ|altar|stained|window|detail|portrait|insect|bird|butterfl|flower|blossom|dog|\bcat\b|museum|exhibit|sculpt|statue|mosaic|fresco|painting|close-?up|macro|food|dish|\bcar\b|\bbus\b|tram|train|locomotive|aircraft|airplane|airbus|boeing|ship|boat|people|woman|\bman\b|girl|\bboy\b|parade|concert|crowd|beetle|\bbee\b|spider|fung|lichen|leaf|leaves|squirrel|duck|swan|gull|pigeon|horse|cemetery|grave|tomb|manhole|sign\b|plaque|coin|map\b)/i;
+function cleanTitle(f){
+  return f.replace(/\.[a-z0-9]+$/i, '').replace(/[_]+/g, ' ')
+    .replace(/\b(DSC|IMG|DSCF|P\d{3}|_MG)[ _-]?\d+\b/gi, '').replace(/\b\d{4}[-. ]\d{2}[-. ]\d{2}\b/g, '').replace(/\b\d{8}\b/g, '')
+    .replace(/\((cropped|edit(ed)?|\d+)\)/gi, '').replace(/\s+-\s*$/,'').replace(/[\s,-]+\d{1,4}$/, '').replace(/\s{2,}/g, ' ').trim();
+}
+async function findHQ(lat, lon, gen){
+  const ck = lat.toFixed(2) + ',' + lon.toFixed(2) + '@' + PHOTO_W;
+  let list = cacheGet('hq', ck);
+  if(!list){
+    try{
+      const q = 'nearcoord:8km,' + lat.toFixed(4) + ',' + lon.toFixed(4) + ' filetype:bitmap filew:>2399 incategory:Featured_pictures_on_Wikimedia_Commons|Quality_images';
+      const d = await getJSON('https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=50' +
+        '&prop=imageinfo&iiprop=url|size|extmetadata&iiextmetadatafilter=Artist|LicenseShortName|ObjectName&iiurlwidth=' + PHOTO_W +
+        '&gsrsearch=' + encodeURIComponent(q), 12000);
+      const pages = Object.values((d.query || {}).pages || {}).sort((x, y) => (x.index || 0) - (y.index || 0));
+      list = [];
+      for(const pg of pages){
+        const ii = pg.imageinfo && pg.imageinfo[0]; if(!ii || !pg.title) continue;
+        const f = pg.title.replace(/^File:/, ''), m = toMeta(ii);
+        if(!hiRes(m) || m.w < m.h * 1.15 || HQ_BAD.test(f)) continue;   // 가로 사진만 (배경용)
+        cacheSet('photos', metaKey(f), m, 160);
+        const on = ii.extmetadata && ii.extmetadata.ObjectName && stripTags(ii.extmetadata.ObjectName.value);
+        const name = cleanTitle(on && on.length < 80 ? on : f);
+        if(name) list.push({file: f, name});
+        if(list.length >= 16) break;
+      }
+      cacheSet('hq', ck, list, 40);
+    }catch(e){ return; }
+  }
+  if(gen !== photoGen) return;
+  hqPool = list.map(x => ({file: x.file, name: x.name, dn: x.name, hq: true}));
+  refinePhotos();
+  if(LANG !== 'en' && hqPool.length) translateAll(hqPool.map(x => x.name), 'en').then(tr => {
+    if(gen !== photoGen) return;
+    hqPool.forEach((x, i) => { x.dn = tr[i]; const c = curPhotos.find(p => p.file === x.file); if(c) c.dn = tr[i]; });
+    if(curPhotos[photoIdx] && curPhotos[photoIdx].hq) $('landmark').textContent = photoName(curPhotos[photoIdx]);
+  }).catch(() => {});
+}
+// 후보를 모아 10장 고르기: 고화질 도시 사진 → 꽤 큰 도시 사진 → 고화질 공용 사진 → 나머지 도시 사진 → 주변 명소
+async function refinePhotos(){
+  const gen = photoGen, seq = ++refineSeq;
+  const start = () => { if(gen === photoGen && shownGen !== gen && curPhotos.length){ shownGen = gen; showPhoto(photoIdx); restartRotation(); } };
+  let metas;
+  try{ metas = await photoMetaBatch([...basePhotos, ...pinnedPhotos, ...sightPool, ...hqPool].map(p => p.file)); }catch(e){ start(); return; }
+  if(gen !== photoGen) return;
+  if(seq !== refineSeq){ start(); return; }
+  const M = p => metas[p.file], known = p => !!M(p);
+  const px = p => { const m = M(p); return m && m.w ? m.w * m.h : 0; };
+  const base = basePhotos.filter(p => !p.sight && known(p));
+  const sights = sightPool.filter(known);
+  const pick = [], seenF = new Set(), seenN = new Set();
+  const add = (arr, cap = PHOTO_TARGET) => { for(const p of arr){ if(pick.length >= cap) break; if(seenF.has(p.file) || seenN.has(p.name)) continue; seenF.add(p.file); seenN.add(p.name); pick.push(p); } };
+  add(pinnedPhotos.filter(known));
+  add(base.filter(p => hiRes(M(p))));
+  add(base.filter(p => goodRes(M(p)) && bigEnough(M(p))));
+  add(hqPool.filter(known));
+  add(base.filter(p => bigEnough(M(p))));
+  add(sights.filter(p => hiRes(M(p))));
+  add(sights.filter(p => bigEnough(M(p))));
+  // 그래도 적으면 (최소 5장) 그나마 큰 사진
+  if(pick.length < Math.min(5, base.length + sights.length)) add([...base, ...sights].sort((x, y) => px(y) - px(x)), 5);
+  if(!pick.length){ start(); return; }
+  // 화면 순서: 도시 사진은 원래 순서대로 → 공용 고화질 → 주변 명소
+  const rank = p => pinnedPhotos.includes(p) ? -1 : basePhotos.includes(p) ? basePhotos.indexOf(p) : p.hq ? 1000 + hqPool.indexOf(p) : 2000 + sightPool.indexOf(p);
+  const keep = pick.sort((x, y) => rank(x) - rank(y));
+  const shown = shownGen === gen ? curPhotos[photoIdx] : null;
+  const same = keep.length === curPhotos.length && keep.every((p, i) => p === curPhotos[i]);
+  if(!same){
+    curPhotos = keep;
+    if(shown){
+      const at = keep.findIndex(p => p.file === shown.file);
+      if(at >= 0){ photoIdx = at; updateNav(); } else showPhoto(0);
+      restartRotation();
+    } else photoIdx = 0;
+    if(!isKo()) localizeSightNames();
+  }
+  start();
+}
+function showPhoto(i){
+  if(!curPhotos.length) return;
+  photoIdx = (i + curPhotos.length) % curPhotos.length;
+  $('landmark').textContent = photoName(curPhotos[photoIdx]);
+  updateNav();
+  setBackground(curPhotos[photoIdx].file);
+  if(BGV.on) updateBgUI();
+  // 앞뒤 사진을 미리 받아 두어 넘길 때 끊김 없이
+  if(curPhotos.length > 1) setTimeout(() => {
+    [photoIdx + 1, photoIdx - 1].forEach(k => {
+      const p = curPhotos[(k + curPhotos.length) % curPhotos.length];
+      if(p) photoMeta(p.file).then(m => { const im = new Image(); im.decoding = 'async'; im.src = m.src; }).catch(() => {});
+    });
+  }, 2500);
+}
+function restartRotation(){
+  clearInterval(photoTimer);
+  if(curPhotos.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    photoTimer = setInterval(() => { if(document.visibilityState === 'visible') showPhoto(photoIdx + 1); }, 20000);
+}
+const stepPhoto = d => { if(curPhotos.length < 2) return; showPhoto(photoIdx + d); restartRotation(); };
+$('lmNext').onclick = () => stepPhoto(1);
+$('lmPrev').onclick = () => stepPhoto(-1);
+// 키보드 ← → (입력 중이거나 창이 열려 있을 땐 무시)
+document.addEventListener('keydown', e => {
+  if(e.altKey || e.ctrlKey || e.metaKey || !$('sheetBg').hidden || !$('langBg').hidden) return;
+  if(/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) return;
+  if(e.key === 'ArrowRight') stepPhoto(LG.dir === 'rtl' ? -1 : 1);
+  else if(e.key === 'ArrowLeft') stepPhoto(LG.dir === 'rtl' ? 1 : -1);
+});
+// 휴대폰: 도시 이름 부분을 좌우로 밀어서 넘기기
+(() => {
+  let sx = 0, sy = 0, on = false;
+  const area = document.querySelector('.where');
+  if(!area) return;
+  area.addEventListener('touchstart', e => { if(e.touches.length !== 1) return; on = true; sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, {passive: true});
+  area.addEventListener('touchend', e => {
+    if(!on) return; on = false;
+    const t0 = e.changedTouches[0], dx = t0.clientX - sx, dy = t0.clientY - sy;
+    if(Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) stepPhoto((dx < 0) !== (LG.dir === 'rtl') ? 1 : -1);
+  }, {passive: true});
+})();
+
+/* ── 배경 전체 보기: 맨 위에서 더 당기거나(폰) 위로 더 굴리면(PC) 화면 요소가 내려가며 사진만 남음 ── */
+const BGV = {on: false, p: 0, drag: false};
+const uiEls = () => document.querySelectorAll('body > header.bar, body > nav.chips, body > section.hero, body > main, body > footer');
+uiEls().forEach(el => el.classList.add('ui'));
+function updateBgUI(){
+  const ph = curPhotos[photoIdx];
+  $('bgName').textContent = ph ? photoName(ph) : '';
+  $('bgCity').textContent = $('cityKo').textContent;
+  $('bgCount').textContent = curPhotos.length > 1 ? (photoIdx + 1) + ' / ' + curPhotos.length : '';
+  $('bgPrevBtn').hidden = $('bgNextBtn').hidden = curPhotos.length < 2;
+  $('bgCredit').innerHTML = $('photoCredit').innerHTML;
+}
+function setPull(p){   // 0~1: 당기는 정도 (손가락을 따라감)
+  BGV.p = p;
+  document.documentElement.style.setProperty('--pull', p.toFixed(4));
+}
+function enterBg(){
+  if(BGV.on || WIDGET || !$('bgImg').classList.contains('on')) { springBack(); return; }
+  BGV.on = true; updateBgUI();
+  const h = document.documentElement;
+  h.classList.remove('dragging'); h.classList.add('bgview', 'noscroll');
+  setPull(1);
+  $('bgUI').setAttribute('aria-hidden', 'false');
+  uiEls().forEach(el => el.setAttribute('inert', ''));
+  setTimeout(() => $('bgBack').focus({preventScroll: true}), 400);
+  hideHint(true);
+}
+function exitBg(){
+  if(!BGV.on) return;
+  BGV.on = false;
+  const h = document.documentElement;
+  h.classList.remove('dragging', 'bgview', 'noscroll');
+  setPull(0);
+  $('bgUI').setAttribute('aria-hidden', 'true');
+  uiEls().forEach(el => el.removeAttribute('inert'));
+}
+function springBack(){ document.documentElement.classList.remove('dragging'); setPull(0); }
+$('bgOpen').onclick = enterBg;
+$('bgBack').onclick = exitBg;
+$('bgPrevBtn').onclick = () => { stepPhoto(-1); };
+$('bgNextBtn').onclick = () => { stepPhoto(1); };
+$('bgUI').addEventListener('click', e => { if(e.target === $('bgUI')) $('bgUI').classList.toggle('quiet'); });   // 빈 곳을 누르면 글자 숨김/표시
+document.addEventListener('keydown', e => { if(BGV.on && e.key === 'Escape'){ exitBg(); e.preventDefault(); } });
+const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden;
+// PC: 맨 위에 '머문 상태'에서 위로 더 굴리면 (관성 스크롤로 맨 위에 닿은 경우는 제외)
+let topSince = atTop() ? 0 : Infinity, wheelAcc = 0, wheelTimer = null;
+addEventListener('scroll', () => { if(atTop()){ if(topSince === Infinity) topSince = performance.now(); } else topSince = Infinity; }, {passive: true});
+addEventListener('wheel', e => {
+  if(blocked()) return;
+  if(BGV.on){
+    if(e.deltaY > 0){ wheelAcc += e.deltaY; if(wheelAcc > 80){ wheelAcc = 0; exitBg(); } }
+    clearTimeout(wheelTimer); wheelTimer = setTimeout(() => wheelAcc = 0, 200);
+    return;
+  }
+  if(!atTop() || e.deltaY >= 0 || performance.now() - topSince < 450){ if(wheelAcc){ wheelAcc = 0; springBack(); } return; }
+  wheelAcc += -e.deltaY;
+  document.documentElement.classList.add('dragging');
+  setPull(Math.min(1, wheelAcc / 420) * 0.35);
+  clearTimeout(wheelTimer);
+  if(wheelAcc > 220){ wheelAcc = 0; enterBg(); return; }
+  wheelTimer = setTimeout(() => { wheelAcc = 0; springBack(); }, 220);
+}, {passive: true});
+// 폰·태블릿: 맨 위에서 아래로 당기기 (고무줄처럼 따라오다 놓으면 열림)
+(() => {
+  let y0 = 0, x0 = 0, track = false, dy = 0, mode = '';
+  const rubber = d => 1 - 1 / (d / 260 + 1);   // 당길수록 덜 따라오는 iOS식 저항
+  addEventListener('touchstart', e => {
+    if(blocked() || e.touches.length !== 1) return;
+    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; dy = 0;
+    mode = BGV.on ? 'view' : (atTop() ? 'pull' : ''); track = !!mode;
+  }, {passive: true});
+  addEventListener('touchmove', e => {
+    if(!track) return;
+    dy = e.touches[0].clientY - y0;
+    const dx = e.touches[0].clientX - x0;
+    if(mode === 'pull'){
+      if(dy <= 0 || Math.abs(dx) > Math.abs(dy)){ if(BGV.p) springBack(); return; }
+      document.documentElement.classList.add('dragging');
+      setPull(rubber(dy) * 0.9);
+    }
+  }, {passive: true});
+  addEventListener('touchend', e => {
+    if(!track) return; track = false;
+    const c = e.changedTouches[0], ddx = c.clientX - x0, ddy = c.clientY - y0;
+    if(mode === 'pull'){ if(ddy > 110 && Math.abs(ddy) > Math.abs(ddx)) enterBg(); else springBack(); }
+    else if(mode === 'view'){
+      if(ddy < -70 && Math.abs(ddy) > Math.abs(ddx) * 1.3) exitBg();
+      else if(Math.abs(ddx) > 50 && Math.abs(ddx) > Math.abs(ddy) * 1.5) stepPhoto((ddx < 0) !== (LG.dir === 'rtl') ? 1 : -1);
+    }
+  }, {passive: true});
+  addEventListener('touchcancel', () => { if(track && mode === 'pull') springBack(); track = false; }, {passive: true});
+})();
+// 처음 두 번만: "맨 위에서 더 당기면…" 안내
+function hideHint(forever){ $('pullHint').classList.remove('show'); if(forever) store.set('pullHint', 9); }
+(() => {
+  const n = store.get('pullHint', 0);
+  if(WIDGET || n >= 2) return;
+  store.set('pullHint', n + 1);
+  setTimeout(() => { if(atTop() && !BGV.on && $('sheetBg').hidden) $('pullHint').classList.add('show'); setTimeout(() => hideHint(false), 4500); }, 2600);
+})();
+
+/* ───────── 4. 주변 명소(위키데이터)·여행 추천(위키보이지) ───────── */
+// "가볼 만한 곳"으로 인정하는 유형 (Wikidata, 하위 분류 포함) — 관광명소·기념물·유적·박물관·성당·사찰·궁궐·성·탑·다리·산·호수·강·해변·공원·정원·폭포·섬·광장·세계유산·국립공원·동굴·화산·협곡·모스크·신사·종교건축·마천루·요새·역사지구·미술관·등대·랜드마크
+const SIGHT_ROOTS = 'Q570116 Q4989906 Q839954 Q33506 Q16970 Q44539 Q16560 Q23413 Q12518 Q12280 Q8502 Q23397 Q4022 Q40080 Q22698 Q1107656 Q34038 Q23442 Q174782 Q9259 Q46169 Q35509 Q8072 Q150784 Q32815 Q5393308 Q845945 Q24398318 Q11303 Q57821 Q15243209 Q17715832 Q207694 Q39715 Q2319498';
+// 명소가 아닌 것: 행정구역·사건(전투·테러·대회)·동음이의 문서
+const NOT_ROOTS = 'Q56061 Q1190554 Q4167410';
+const NOT_SIGHT_TEXT = /(university|college|school|police|station$|airport|hospital|company|bank|대학|학교|경찰서|소방서|우체국|공항|병원|(^|\s)\S+역$|터미널|올림픽|테러|해전|전투|참사)/i;
+
+async function sparql(q, ms){ return (await getJSON(API.sparql(q), ms)).results.bindings; }   // 헤더를 붙이면 사전 요청(CORS)이 생겨서 format=json만 사용
+async function landmarksAt(lat, lon, radius, ms = 14000){
+  const rows = (await sparql(`SELECT ?item ?itemLabel ?itemDescription ?img ?sl ?dist ?loc WHERE {
+    SERVICE wikibase:around { ?item wdt:P625 ?loc. bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral; wikibase:radius "${radius}"; wikibase:distance ?dist. }
+    ?item wdt:P18 ?img; wikibase:sitelinks ?sl.
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 80`, ms))
+    .map(b => {
+      const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
+      return { id: b.item.value.split('/').pop(), name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '',
+        sl: +b.sl.value, km: +(+b.dist.value).toFixed(1), lon: +m[1], lat: +m[2], file: decodeURIComponent(b.img.value.split('/').pop()) };
+    });
+  if(!rows.length) return [];
+  const ids = rows.map(r => 'wd:' + r.id).join(' '), wd = s => s.split(' ').map(x => 'wd:' + x).join(' ');
+  const [good, bad] = await Promise.all([
+    sparql(`SELECT DISTINCT ?item WHERE { VALUES ?item { ${ids} } { VALUES ?root { ${wd(SIGHT_ROOTS)} } ?item wdt:P31/wdt:P279* ?root. } UNION { ?item wdt:P1435 ?h. } }`, 15000),
+    sparql(`SELECT DISTINCT ?item WHERE { VALUES ?item { ${ids} } VALUES ?root { ${wd(NOT_ROOTS)} } ?item wdt:P31/wdt:P279* ?root. }`, 15000)
+  ]).then(rs => rs.map(r => new Set(r.map(b => b.item.value.split('/').pop()))));
+  const seen = new Set();
+  return rows.filter(r => {
+    if(!good.has(r.id) || bad.has(r.id)) return false;
+    if(!r.name || /^Q\d+$/.test(r.name) || r.name.includes(':') || seen.has(r.name)) return false;
+    if(NOT_SIGHT_TEXT.test(r.name) || NOT_SIGHT_TEXT.test(r.desc)) return false;
+    if(/\.(svg|png|gif|tiff?)$/i.test(r.file)) return false;   // 지도·로고·깃발 그림 제외
+    seen.add(r.name); return true;
+  });
+}
+// 도심(명소가 빽빽함)은 좁게, 시골(명소가 드묾)은 넓게 찾음
+async function discoverLandmarks(lat, lon){
+  const ck = LANG + ':' + lat.toFixed(2) + ',' + lon.toFixed(2);
+  const hit = cacheGet('sights', ck); if(hit) return hit;
+  let list = [];
+  try{ list = await landmarksAt(lat, lon, 6, 9000); }
+  catch(e){ list = await landmarksAt(lat, lon, 2.5, 12000); }   // 명소가 빽빽한 대도시라 느리면 2.5km로
+  if(list.length < 4){
+    try{ const wide = await landmarksAt(lat, lon, 30); const names = new Set(list.map(x => x.name)); list = list.concat(wide.filter(x => !names.has(x.name))); }catch(e){}
+  }
+  list = list.slice(0, 8);
+  if(list.length) cacheSet('sights', ck, list, 60);   // 빈 결과는 저장하지 않음 (일시적 실패일 수 있어서 다음에 다시 찾기)
+  return list;
+}
+
+// 위키보이지 목록 틀의 |이름=값 을 나눔 ([[링크|글자]] 안의 | 는 건너뜀)
+function listingParams(body){
+  const out = {}, parts = []; let depth = 0, cur = '';
+  for(let i = 0; i < body.length; i++){
+    const two = body.substr(i, 2);
+    if(two === '[[' || two === '{{'){ depth++; cur += two; i++; continue; }
+    if((two === ']]' || two === '}}') && depth){ depth--; cur += two; i++; continue; }
+    if(body[i] === '|' && !depth){ parts.push(cur); cur = ''; continue; }
+    cur += body[i];
+  }
+  parts.push(cur);
+  parts.forEach(p => { const m = p.match(/^\s*([\w-]+)\s*=\s*([\s\S]*)$/); if(m) out[m[1].toLowerCase()] = m[2].trim(); });
+  return out;
+}
+async function travelTips(lat, lon){
+  const ck = lat.toFixed(2) + ',' + lon.toFixed(2);
+  const hit = cacheGet('tips', ck); if(hit) return hit;
+  let pages = [];
+  for(const r of [10000, 30000]){
+    const g = await getJSON(API.voy('action=query&list=geosearch&gslimit=6&gsradius=' + r + '&gscoord=' + lat + '|' + lon), 10000);
+    pages = (g.query && g.query.geosearch) || [];
+    if(pages.length) break;
+  }
+  const clean = x => x.replace(/\[\[(?:[^\]|]*\|)?([^\]|#]*)(?:#[^\]]*)?\]\]/g, '$1').replace(/\[https?:\/\/\S+\s([^\]]+)\]/g, '$1')
+    .replace(/'{2,}/g, '').replace(/\{\{[^{}]*\}\}/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+  for(const p of pages.slice(0, 3)){
+    const s = await getJSON(API.voy('action=parse&prop=sections&redirects=1&page=' + encodeURIComponent(p.title)), 10000);
+    const secs = ((s.parse && s.parse.sections) || []).filter(x => /^(See|Do|Eat)$/.test(x.line) && x.toclevel === 1);
+    const out = { title: p.title, url: 'https://en.wikivoyage.org/wiki/' + encodeURIComponent(p.title.replace(/ /g, '_')), cats: {} };
+    let total = 0;
+    for(const sec of secs){
+      const w = await getJSON(API.voy('action=parse&prop=wikitext&redirects=1&page=' + encodeURIComponent(p.title) + '&section=' + sec.index), 10000);
+      const t = w.parse.wikitext['*'], items = [], re = /\{\{\s*(see|do|eat|drink|listing)\s*\|/gi;
+      let mm;
+      while((mm = re.exec(t)) && items.length < 6){
+        let depth = 1, i = re.lastIndex;
+        while(i < t.length && depth){ if(t.startsWith('{{', i)){ depth++; i += 2; } else if(t.startsWith('}}', i)){ depth--; i += 2; } else i++; }
+        const P = listingParams(t.slice(re.lastIndex, i - 2));
+        const name = clean(P.name || ''), alt = clean(P.alt || ''), content = clean(P.content || '');
+        if(name) items.push({ name, alt, q: (P.wikidata || '').trim(), content: content.length > 150 ? content.slice(0, 148) + '…' : content });
+      }
+      out.cats[sec.line] = items; total += items.length;
+    }
+    if(total){ cacheSet('tips', ck, out, 40); return out; }
+  }
+  return null;
+}
+
+/* 화면: 도시 이름·랜드마크·소개 */
+let exploreToken = 0, sights = [];
+function applyPlace(city){
+  document.documentElement.style.setProperty('--accent', city ? city.accent : '#7aa7ff');
+  $('cityEn').textContent = city ? city.en : (current.name || '').toUpperCase();
+  const nLen = $('cityEn').textContent.length;
+  $('cityEn').classList.toggle('long', nLen > 9 && nLen <= 14); $('cityEn').classList.toggle('xlong', nLen > 14);
+  const cname = city ? cityLabel(city) : current.name;
+  $('cityKo').textContent = cname;
+  const same = n => city && [city.ko, city.en, titleCase(city.en), cname].some(x => x && (n === x || n.includes(x) || x.includes(n)));
+  $('placeSub').textContent = city && !same(current.name) ? current.name : '';
+  $('country').textContent = city ? LG.regionName(city.cc) : t('finding');
+  document.title = cname + ' · NEON SKY';
+  if(city){
+    $('cityTitle').textContent = t('cityIs', {city: cname, josa: isKo() ? josa(cname) : ''});
+    $('wikiLink').href = 'https://ko.wikipedia.org/wiki/' + encodeURIComponent(city.wiki); $('wikiLink').hidden = false;
+    renderCityInfo(city, city.industry, city.food, cityPhotos(city));
+    setPhotos(cityPhotos(city));
+  } else {
+    $('cityTitle').textContent = t('thisArea');
+    $('wikiLink').hidden = true;
+    $('glance').innerHTML = '';
+    $('cityInfo').innerHTML = '<p>' + esc(t('findingInfo')) + '</p>';
+    $('landmark').textContent = t('findingLm');
+    setPhotos([]);
+  }
+  explore(city);
+  if(city && !isKo()) localizeCity(city).catch(e => console.warn('localize', e));
+}
+/* ── 도시 갤러리: 랜드마크 · 주요 산업 · 특산물을 사진 카드로 ── */
+let gallery = {city: null, lm: [], ind: [], food: []};
+const itemFiles = {};          // 도시별로 찾아 둔 산업·특산물 사진 {id: {ind: [...], food: [...]}}
+const GAL_EMOJI = {ind: '🏭', food: '🍽️'};
+function galCard(k, i, label, file, loading){
+  const img = file ? `<img loading="lazy" decoding="async" alt="" src="${esc(thumbOf(file, 330))}">`
+    : `<span class="gph${loading ? ' load' : ''}" aria-hidden="true">${GAL_EMOJI[k] || '📍'}</span>`;
+  return `<button type="button" class="gcard" data-k="${k}" data-i="${i}"${file ? '' : ' data-empty="1"'}><span class="gimg">${img}</span><span class="gname">${esc(label)}</span></button>`;
+}
+function renderCityInfo(city, ind, food, photos){
+  $('glance').innerHTML = `<li><b>${esc(t('glIndustry'))}</b><span>${ind.slice(0, 2).map(esc).join(' · ')}</span></li>` +
+    `<li><b>${esc(t('glFood'))}</b><span>${food.slice(0, 2).map(esc).join(' · ')}</span></li>`;
+  const got = itemFiles[city.id] || {};
+  const lm = photos.filter(p => photoName(p)).map(p => ({label: photoName(p), file: p.file}));
+  gallery = {city, lm,
+    ind: ind.map((x, i) => ({label: x, file: got.ind ? got.ind[i] : null})),
+    food: food.map((x, i) => ({label: x, file: got.food ? got.food[i] : null}))};
+  const row = (k, list) => `<div class="grow">${list.map((x, i) => galCard(k, i, x.label, x.file, !got[k])).join('')}</div>`;
+  $('cityInfo').innerHTML =
+    `<h3>${esc(t('inBg'))}</h3>` + (lm.length ? row('lm', lm) : '<div class="tags"><span class="tag">…</span></div>') +
+    `<h3>${esc(t('industry'))}</h3>` + row('ind', gallery.ind) +
+    `<h3>${esc(t('specialties'))}</h3>` + row('food', gallery.food) +
+    (ind.mt ? `<p class="fine">${esc(t('mtNote'))}</p>` : '');
+  if(!got.ind) findItemImages(city);
+}
+// 위키백과(영어)에서 그 항목의 대표 사진(자유 라이선스)을 찾음
+const ITEM_BAD = /(map|logo|flag|seal|emblem|locator|coat.of.arms|icon|diagram|chart|graph|montage|collage|svg)/i;
+async function wikiImages(q){
+  const hit = cacheGet('itemimg', q); if(hit) return hit;
+  const d = await getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&generator=search&gsrlimit=6' +
+    '&prop=pageimages&piprop=name&pilicense=free&gsrsearch=' + encodeURIComponent(q), 9000);
+  const list = Object.values((d.query || {}).pages || {}).sort((x, y) => x.index - y.index)
+    .filter(pg => pg.pageimage && /\.(jpe?g|webp)$/i.test(pg.pageimage) && !ITEM_BAD.test(pg.pageimage))
+    .map(pg => pg.pageimage.replace(/_/g, ' '));
+  cacheSet('itemimg', q, list, 400);
+  return list;
+}
+const itemQueries = (term, cityEn, kind) => {
+  const paren = (term.match(/\(([^)]+)\)/) || [])[1] || '';
+  const main = term.replace(/\([^)]*\)/g, '').split('·')[0].trim();
+  const c = titleCase(cityEn);
+  return kind === 'ind' ? [paren, main + ' ' + c, main].filter(Boolean) : [main, paren, main + ' ' + c].filter(Boolean);
+};
+const finding = {};
+async function findItemImages(city){
+  if(finding[city.id]) return; finding[city.id] = true;
+  const used = new Set(cityPhotos(city).map(p => p.file)), out = {ind: [], food: []};
+  const jobs = [];
+  ['ind', 'food'].forEach(k => (k === 'ind' ? city.industry_en : city.food_en || []).forEach((term, i) => jobs.push({k, i, term})));
+  // 순서대로 (앞 항목이 고른 사진은 뒤에서 다시 쓰지 않음), 단 검색은 미리 3개씩 동시에
+  const pre = jobs.map(j => itemQueries(j.term, city.en, j.k));
+  const tasks = pre.map(qs => () => Promise.all(qs.map(q => wikiImages(q).catch(() => []))));
+  const results = [];
+  for(let i = 0; i < tasks.length; i += 3) results.push(...await Promise.all(tasks.slice(i, i + 3).map(f => f())));
+  jobs.forEach((j, n) => {
+    const f = results[n].flat().find(x => !used.has(x)) || null;
+    if(f) used.add(f);
+    out[j.k][j.i] = f;
+  });
+  finding[city.id] = false;
+  itemFiles[city.id] = out;
+  if(gallery.city === city){
+    ['ind', 'food'].forEach(k => gallery[k].forEach((x, i) => {
+      x.file = out[k][i];
+      const b = $('cityInfo').querySelector(`.gcard[data-k="${k}"][data-i="${i}"]`);
+      if(b) b.outerHTML = galCard(k, i, x.label, x.file, false);
+    }));
+  }
+}
+$('cityInfo').addEventListener('click', e => {
+  const b = e.target.closest('.gcard'); if(!b || b.dataset.empty) return;
+  openViewer(b.dataset.k, +b.dataset.i);
+});
+
+/* ── 크게 보기 (배경화면처럼 전체 화면) ── */
+let vList = [], vIdx = 0, vFocus = null, vToken = 0;
+const KIND_LABEL = {lm: 'inBg', ind: 'industry', food: 'specialties'};
+function openViewer(k, i){
+  vList = ['lm', 'ind', 'food'].flatMap(kk => gallery[kk].map((x, n) => ({...x, k: kk, n})).filter(x => x.file));
+  vIdx = Math.max(0, vList.findIndex(x => x.k === k && x.n === i));
+  vFocus = document.activeElement;
+  $('viewer').hidden = false; document.documentElement.classList.add('noscroll');
+  showViewer(); setTimeout(() => $('vClose').focus({preventScroll: true}), 30);
+}
+function closeViewer(){ $('viewer').hidden = true; document.documentElement.classList.remove('noscroll'); if(vFocus) vFocus.focus({preventScroll: true}); }
+function showViewer(){
+  const x = vList[vIdx]; if(!x) return;
+  const token = ++vToken;
+  $('vKind').textContent = t(KIND_LABEL[x.k]);
+  $('vName').textContent = x.label;
+  $('vCount').textContent = (vIdx + 1) + ' / ' + vList.length;
+  $('vPrev').hidden = $('vNext').hidden = vList.length < 2;
+  const small = thumbOf(x.file, 500);
+  $('vImg').src = small; $('vBg').style.backgroundImage = `url("${small.replace(/"/g, '%22')}")`;
+  $('vCredit').textContent = '';
+  photoMeta(x.file).then(m => {
+    if(token !== vToken) return;
+    const im = new Image();
+    im.onload = () => { if(token === vToken){ $('vImg').src = m.src; } };
+    im.src = m.src;
+    $('vCredit').innerHTML = '📷 <a href="' + esc(m.page) + '" target="_blank" rel="noopener">' + esc(m.artist) + '</a>' + (m.license ? ' · ' + esc(m.license) : '') + ' · Wikimedia Commons';
+  }).catch(() => {});
+  // 이웃 사진 미리 받기
+  [vIdx + 1, vIdx - 1].forEach(n => { const y = vList[(n + vList.length) % vList.length]; if(y){ const im = new Image(); im.src = thumbOf(y.file, 500); } });
+}
+const vStep = d => { if(vList.length < 2) return; vIdx = (vIdx + d + vList.length) % vList.length; showViewer(); };
+$('vPrev').onclick = () => vStep(-1);
+$('vNext').onclick = () => vStep(1);
+$('vClose').onclick = closeViewer;
+$('viewer').addEventListener('click', e => { if(e.target === $('viewer') || e.target === $('vStage')) closeViewer(); });
+$('vSetBg').onclick = () => {
+  const x = vList[vIdx]; if(!x) return;
+  let i = curPhotos.findIndex(p => p.file === x.file);
+  if(i < 0){ const p = {file: x.file, name: x.label, dn: x.label, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); i = curPhotos.length - 1; }
+  showPhoto(i); restartRotation(); closeViewer(); toast(t('bgSet'));
+};
+document.addEventListener('keydown', e => {
+  if($('viewer').hidden) return;
+  if(e.key === 'Escape') closeViewer();
+  else if(e.key === 'ArrowRight') vStep(LG.dir === 'rtl' ? -1 : 1);
+  else if(e.key === 'ArrowLeft') vStep(LG.dir === 'rtl' ? 1 : -1);
+  else return;
+  e.stopImmediatePropagation(); e.preventDefault();
+}, true);
+(() => {
+  let sx = 0, sy = 0;
+  $('viewer').addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, {passive: true});
+  $('viewer').addEventListener('touchend', e => {
+    const c = e.changedTouches[0], dx = c.clientX - sx, dy = c.clientY - sy;
+    if(Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) vStep((dx < 0) !== (LG.dir === 'rtl') ? 1 : -1);
+    else if(dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeViewer();   // 아래로 밀면 닫기
+  }, {passive: true});
+})();
+// 한국어가 아닐 때: 도시·랜드마크 이름은 Wikidata, 산업·특산물은 영어 → 번역
+function localizeSightNames(){ /* 주변 명소 이름은 위키데이터에서 이미 지금 언어로 받아요 */ }
+async function localizeCity(city){
+  const token = exploreToken, photos = cityPhotos(city);
+  let ind = city.industry_en || city.industry, food = city.food_en || city.food;
+  renderCityInfo(city, ind, food, photos);
+  const labels = await wdLabels([city.q, ...photos.map(p => p.q)]);
+  if(token !== exploreToken) return;
+  const cn = labels[city.q] && labels[city.q].l;
+  if(cn){ $('cityKo').textContent = cn; $('cityTitle').textContent = t('cityIs', {city: cn, josa: ''}); document.title = cn + ' · NEON SKY'; }
+  const lw = labels[city.q] && labels[city.q].w;
+  if(lw) $('wikiLink').href = 'https://' + LG.wiki() + '.wikipedia.org/wiki/' + encodeURIComponent(lw.replace(/ /g, '_')) + (LG.variant() ? '?variant=' + LG.variant() : '');
+  // 이름표가 없는 랜드마크는 한국어 이름을 번역
+  const noQ = photos.filter(p => !(p.q && labels[p.q] && labels[p.q].l));
+  const trNames = await translateAll(noQ.map(p => p.name.replace(/\s*\(근교\)/, '')), 'ko');
+  noQ.forEach((p, i) => { if(trNames[i] !== p.name.replace(/\s*\(근교\)/, '')) p.dn = trNames[i] + (/\(근교\)/.test(p.name) ? ' ✦' : ''); p.mtDone = true; });
+  photos.forEach(p => { if(p.q && labels[p.q] && labels[p.q].l) p.dn = labels[p.q].l + (/\(근교\)/.test(p.name) ? ' ✦' : ''); });
+  if(token !== exploreToken) return;
+  if(LANG !== 'en'){
+    const tr = await translateAll([...ind, ...food], 'en');
+    if(token !== exploreToken) return;
+    ind = tr.slice(0, ind.length); food = tr.slice(ind.length); ind.mt = true;
+  }
+  renderCityInfo(city, ind, food, photos);
+  if(curPhotos.length) $('landmark').textContent = photoName(curPhotos[photoIdx]);
+}
+
+async function explore(city){
+  const token = ++exploreToken, here = {lat: current.lat, lon: current.lon};
+  $('nearList').innerHTML = '<li class="muted">' + esc(t('findingNear')) + '</li>';
+  $('tipList').innerHTML = '<li class="muted">' + esc(t('findingTips')) + '</li>';
+  $('tipsLink').hidden = true;
+  renderMainMap([]);
+
+  // ① 주변 명소
+  discoverLandmarks(here.lat, here.lon).then(list => {
+    if(token !== exploreToken) return;
+    sights = list;
+    renderNear(list);
+    renderMainMap(list);
+    // 도시 사진이 10장보다 적거나 흐린 사진이 빠지면 주변 명소 사진(품질 확인)으로 채움
+    if(list.length) offerSights(list);
+    else if(!city) $('landmark').textContent = t('nearNone');
+  }).catch(e => {
+    if(token !== exploreToken) return;
+    $('nearList').innerHTML = '<li class="muted">' + esc(t('nearFail', {e: e.message})) + '</li>';
+    if(!city) $('landmark').textContent = t('landmarksFail');
+  });
+
+  // ② 여행자·현지인 추천 (위젯 모드에선 생략)
+  if(!WIDGET) travelTips(here.lat, here.lon).then(t => { if(token === exploreToken) renderTips(t); })
+    .catch(e => { if(token === exploreToken) $('tipList').innerHTML = '<li class="muted">' + esc(t('tipsFail', {e: e.message})) + '</li>'; });
+
+  // ③ 목록에 없는 지역: 나라 이름 + 한국어 위키백과 소개
+  if(!city){
+    let q = current.name;
+    try{ const rv = await reverseInfo(here.lat, here.lon); if(token !== exploreToken) return; $('country').textContent = rv.country || t('myPlace'); if(rv.name) q = rv.name.split(' ')[0]; }
+    catch(e){ $('country').textContent = t('myPlace'); }
+    try{
+      const ck = LANG + ':' + q, hit = cacheGet('wikifb', ck);
+      const wikiSearch = async wl => {
+        const d = await getJSON('https://' + wl + '.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=1' +
+          '&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exsentences=3' + (wl === 'zh' ? '&variant=' + LG.variant() : '') + '&gsrsearch=' + encodeURIComponent(q), 10000);
+        const pg = d.query && Object.values(d.query.pages)[0];
+        return pg ? { title: pg.title, url: pg.fullurl, extract: (pg.extract || '').slice(0, 320) } : null;
+      };
+      const w = hit || await (async () => {
+        let r = null; try{ r = await wikiSearch(LG.wiki()); }catch(e){}
+        if(!r && LG.wiki() !== 'en') r = await wikiSearch('en');
+        if(r) cacheSet('wikifb', ck, r, 60);
+        return r;
+      })();
+      if(token !== exploreToken) return;
+      if(!w){ $('cityInfo').innerHTML = '<p>' + esc(t('noInfo')) + '</p>'; return; }
+      $('cityTitle').textContent = w.title;
+      $('wikiLink').href = w.url; $('wikiLink').hidden = false;
+      $('cityInfo').innerHTML = `<p>${esc(w.extract || t('noIntro'))}</p>`;
+    }catch(e){ if(token === exploreToken) $('cityInfo').innerHTML = '<p>' + esc(t('infoFail')) + '</p>'; }
+  }
+}
+
+function renderNear(list){
+  if(!list.length){ $('nearList').innerHTML = '<li class="muted">' + esc(t('nearNone')) + '</li>'; return; }
+  $('nearList').innerHTML = list.slice(0, 6).map((x, i) =>
+    `<li data-i="${i}" tabindex="0"><span class="n">${i + 1}</span><img loading="lazy" alt="" src="${esc(thumbOf(x.file, 160))}">` +
+    `<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${x.km}km</small></div></li>`).join('');
+}
+$('nearList').addEventListener('click', e => {
+  const li = e.target.closest('li[data-i]'); if(!li) return;
+  const x = sights[+li.dataset.i];
+  [...$('nearList').children].forEach(c => c.classList.toggle('on', c === li));
+  if(mainMap) mainMap.flyTo({center: [x.lon, x.lat], zoom: 14});
+  const i = curPhotos.findIndex(p => p.file === x.file);
+  if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, dn: x.name, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
+  window.scrollTo({top: 0, behavior: 'smooth'});
+});
+$('nearList').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.click(); });
+
+let tipsData = null, tipKey = 'See';
+function renderTips(tp){
+  tipsData = tp;
+  if(!tp){ $('tipList').innerHTML = '<li class="muted">' + esc(t('tipsNone')) + '</li>'; return; }
+  $('tipsLink').href = tp.url; $('tipsLink').hidden = false; $('tipsLink').textContent = tp.title + ' ↗';
+  $('tipsTr').href = 'https://translate.google.com/translate?sl=en&tl=' + encodeURIComponent(LG.mt()) + '&u=' + encodeURIComponent(tp.url);
+  $('tipsTr').hidden = LANG === 'en';
+  if(!(tp.cats[tipKey] || []).length) tipKey = ['See', 'Do', 'Eat'].find(k => (tp.cats[k] || []).length) || 'See';
+  drawTips();
+}
+function drawTips(){
+  [...$('tipTabs').children].forEach(b => { const on = b.dataset.k === tipKey; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+  const items = ((tipsData && tipsData.cats[tipKey]) || []).slice(0, 5);
+  const draw = () => { $('tipList').innerHTML = items.length ? items.map(x =>
+    `<li><b>${esc(x.dn || x.name)}${(x.dn && x.dn !== x.name) ? ' <small>(' + esc(x.name) + ')</small>' : x.alt ? ' <small>(' + esc(x.alt) + ')</small>' : ''}</b>${x.content ? `<span>${esc(x.dc || x.content)}</span>` : ''}</li>`).join('') +
+    (items.some(x => x.dc) ? `<li class="muted mt">${esc(t('mtNote'))}</li>` : '')
+    : '<li class="muted">' + esc(t('tipsCatNone')) + '</li>'; };
+  draw();
+  if(LANG === 'en' || !items.length || items.done) return;
+  const key = tipKey, data = tipsData;
+  (async () => {
+    const lab = await wdLabels(items.map(x => /^Q\d+$/.test(x.q) ? x.q : null));
+    items.forEach(x => { const l = lab[x.q]; if(l && l.own && l.l) x.dn = l.l; });
+    const need = items.filter(x => x.content && !x.dc);
+    if(need.length){ const tr = await translateAll(need.map(x => x.content), 'en'); need.forEach((x, i) => { if(tr[i] !== x.content) x.dc = tr[i]; }); }
+    items.done = true;
+    if(key === tipKey && data === tipsData) draw();
+  })();
+}
+$('tipTabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if(!b) return; tipKey = b.dataset.k; drawTips(); });
+
+/* ───────── 5. 날씨 화면 ───────── */
+const grade = i => t('g' + i);
+const PM10_MAX = [30, 80, 150, Infinity];
+const PM25_MAX = [15, 35, 75, Infinity];
+const gradeIdx = (v, maxes) => v == null ? -1 : maxes.findIndex(m => v <= m);
+const gColor = i => i < 0 ? 'rgba(255,255,255,.35)' : `var(--g${i + 1})`;
+const WMO = {0:[0,'clear'],1:[1,'partly'],2:[2,'partly'],3:[3,'cloud'],45:[45,'fog'],48:[48,'fog'],51:[51,'drizzle'],53:[53,'drizzle'],55:[55,'rain'],56:[56,'rain'],57:[56,'rain'],
+  61:[61,'drizzle'],63:[63,'rain'],65:[65,'rain'],66:[66,'rain'],67:[66,'rain'],71:[71,'snow'],73:[73,'snow'],75:[75,'snow'],77:[77,'snow'],
+  80:[80,'rain'],81:[80,'rain'],82:[82,'storm'],85:[85,'snow'],86:[86,'snow'],95:[95,'storm'],96:[96,'storm'],99:[96,'storm']};
+const wmo = c => { const w = WMO[c]; return w ? [t('w' + w[0]), w[1]] : [t('wX'), 'cloud']; };
+function icon(kind, isDay = 1){
+  const sun = (x, y, r) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#FFC93C"/><g stroke="#FFC93C" stroke-width="3" stroke-linecap="round">` +
+    [0,45,90,135,180,225,270,315].map(a => { const t = a * Math.PI / 180, r1 = r + 5, r2 = r + 10;
+      return `<path d="M${x + r1 * Math.cos(t)} ${y + r1 * Math.sin(t)}L${x + r2 * Math.cos(t)} ${y + r2 * Math.sin(t)}"/>`; }).join('') + '</g>';
+  const moon = (x, y, r) => `<path d="M${x + r * .3} ${y - r}a${r} ${r} 0 1 0 ${r * .7} ${r * 1.55} ${r * .8} ${r * .8} 0 0 1 -${r * .7} -${r * 1.55}z" fill="#FFE59A"/>`;
+  const cloud = (dy = 0, fill = '#F4F7FB') => `<path transform="translate(0 ${dy})" d="M18 50h30a11 11 0 0 0 1-22 15 15 0 0 0-28.6 3.6A9.3 9.3 0 0 0 18 50z" fill="${fill}"/>`;
+  const drops = n => Array.from({length:n}, (_, i) => `<path d="M${24 + i * 9} 54l-3 7" stroke="#5AB0FF" stroke-width="3.2" stroke-linecap="round"/>`).join('');
+  const flakes = [22, 33, 44].map(x => `<circle cx="${x}" cy="58" r="2.6" fill="#fff"/>`).join('');
+  const body = {
+    clear: isDay ? sun(32, 32, 12) : moon(28, 32, 14),
+    partly: (isDay ? sun(24, 24, 9) : moon(22, 22, 10)) + cloud(4),
+    cloud: cloud(-2, '#C9D3E1') + `<path transform="translate(-8 4) scale(.8)" d="M18 50h30a11 11 0 0 0 1-22 15 15 0 0 0-28.6 3.6A9.3 9.3 0 0 0 18 50z" fill="#F4F7FB"/>`,
+    fog: cloud(-6, '#C9D3E1') + '<g stroke="#E5EAF2" stroke-width="3.5" stroke-linecap="round"><path d="M12 50h40M18 58h30"/></g>',
+    drizzle: cloud(-6, '#D6DEE9') + drops(2),
+    rain: cloud(-6, '#AFBACB') + drops(3),
+    snow: cloud(-6, '#D6DEE9') + flakes,
+    storm: cloud(-6, '#8E99AB') + '<path d="M34 44l-7 10h7l-4 9 11-13h-7l4-6z" fill="#FFC93C"/>'
+  }[kind] || cloud();
+  return `<svg viewBox="0 0 64 64">${body}</svg>`;
+}
+
+let shownKey = null, loadToken = 0;
+// 미세먼지가 48시간 내내 정확히 0이면 '진짜 0'이 아니라 자료가 빠진 것
+// (유럽 정밀 모델 CAMS Europe이 비어 있을 때 이런 값이 옴) → 세계 모델(CAMS Global)로 다시 받음
+const airBlank = a => { if(!a || !a.hourly || !a.hourly.pm10) return true;
+  const v = a.hourly.pm10.concat(a.hourly.pm2_5 || []).filter(x => x != null); return !v.length || v.every(x => x === 0); };
+async function fetchAir(lat, lon){
+  let a = null;
+  try{ a = await getJSON(API.air(lat, lon)); }catch(e){}
+  if(airBlank(a)){
+    try{ const g = await getJSON(API.air(lat, lon, 'cams_global')); if(!airBlank(g)){ g._src = 'global'; return g; } }catch(e){}
+    return null;   // 둘 다 없으면 '정보 없음'으로 표시 (0으로 표시하지 않음)
+  }
+  return a;
+}
+const EMPTY_AIR = {current: {pm10: null, pm2_5: null}, hourly: {time: [], pm10: [], pm2_5: []}};
+
+/* ── 미세먼지·습도 아이콘과 상태 막대 ── */
+// 등급 얼굴 (0 좋음 😊 · 1 보통 🙂 · 2 나쁨 🙁 · 3 매우나쁨 😷) — 색은 등급 색을 따름
+function faceSVG(g){
+  const mouth = ['M8.5 14.2c1.9 2.3 5.1 2.3 7 0', 'M9 14.6c1.7 1 4.3 1 6 0', 'M9 16c1.7-1.6 4.3-1.6 6 0', ''][g] ?? 'M9 15.2h6';
+  const eyes = g === 0 ? '<path d="M8 10.2c.6-.8 1.6-.8 2.2 0M13.8 10.2c.6-.8 1.6-.8 2.2 0"/>'
+    : g === 3 ? '<path d="M7.8 9.2l2.2 1.4M16.2 9.2L14 10.6"/>'
+    : '<circle cx="9.2" cy="10.2" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10.2" r=".9" fill="currentColor" stroke="none"/>';
+  const extra = g === 3 ? '<path d="M6.6 13.2c2.8-.9 8-.9 10.8 0l-.8 3.6c-2.9 1.4-6.3 1.4-9.2 0z" fill="currentColor" fill-opacity=".25"/><path d="M6.6 13.2 4.6 12.4M17.4 13.2l2-.8"/>'
+    : g === 2 ? '<path d="M7.6 7.8l2.2.6M16.4 7.8l-2.2.6"/>' : '';
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/>${eyes}${mouth ? `<path d="${mouth}"/>` : ''}${extra}</svg>`;
+}
+const NOFACE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.2" stroke-dasharray="2 2.6"/><path d="M9 12h6"/></svg>';
+const DROP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.2c3.2 4 5.6 7.3 5.6 10.4a5.6 5.6 0 0 1-11.2 0c0-3.1 2.4-6.4 5.6-10.4z" fill="currentColor" fill-opacity=".18"/><path d="M9.4 14.4a2.7 2.7 0 0 0 2.4 2.4" stroke-linecap="round"/></svg>';
+// 생활 지수 아이콘
+const LIFE_ICON = {
+  outdoor: '<path d="M13.5 4.5a1.6 1.6 0 1 1-3.2 0 1.6 1.6 0 0 1 3.2 0z"/><path d="M11 21l1.4-6 2.6 2.4V21M8.6 12.4l2-4.4 3.4 1.6 1.6 3M12.4 15l-1.4-4"/>',
+  vent: '<rect x="4.5" y="3.5" width="15" height="17" rx="1.5"/><path d="M12 3.5v17M4.5 12h15"/><path d="M14.5 7.2c1 0 1.6-.8 2.6-.8M14.5 9c1 0 1.6-.8 2.6-.8"/>',
+  mask: '<path d="M4 9.5c2.7-1.5 13.3-1.5 16 0l-1 5.3c-4 2.6-10 2.6-14 0z"/><path d="M4 9.5 2.2 8.6M20 9.5l1.8-.9M4.9 14.6 2.6 15.4M19.1 14.6l2.3.8M8 11.6h8M8.6 13.8h6.8"/>',
+  sensitive: '<path d="M12 20s-7.2-4.4-7.2-9.6A4 4 0 0 1 12 8a4 4 0 0 1 7.2 2.4C19.2 15.6 12 20 12 20z"/><path d="M8.4 12.2h2l1-1.8 1.6 3.4 1-1.6h1.6"/>',
+  laundry: '<path d="M8.5 4 4 6.5l1.6 3.4 2-1V20h8.8V8.9l2 1L20 6.5 15.5 4c-.4 1.4-1.8 2.3-3.5 2.3S8.9 5.4 8.5 4z"/>',
+  skin: '<path d="M12 3.5c3 3.7 5.2 6.8 5.2 9.6a5.2 5.2 0 0 1-10.4 0c0-2.8 2.2-5.9 5.2-9.6z"/><path d="M19 4.5l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" fill="currentColor"/>',
+  mold: '<path d="M4 20.5h16M6 20.5V10l6-5 6 5v10.5"/><circle cx="10" cy="13.5" r="1.1"/><circle cx="14" cy="15.5" r="1.4"/><circle cx="11.5" cy="17.6" r=".8"/>'
+};
+const lifeSVG = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${LIFE_ICON[k]}</svg>`;
+const LIFE_COL = ['var(--g1)', 'var(--g3)', 'var(--g4)'];
+function renderLife(id, items){
+  $(id).innerHTML = items.map(([k, s, txt]) => `<li style="--c:${s < 0 ? 'rgba(255,255,255,.3)' : LIFE_COL[s]}"><span class="li">${lifeSVG(k)}</span><span class="lt"><small>${esc(t(k))}</small><b>${esc(s < 0 ? '--' : txt || t(['sGood', 'sFair', 'sBad'][s]))}</b></span></li>`).join('');
+}
+// 앞으로 24시간 막대 (미세먼지: 등급 색 / 습도: 높이 = 습도)
+function renderStrips(w, a, i0){
+  const H = w.hourly, A = a.hourly || {}, aq = {};
+  (A.time || []).forEach((tm, i) => aq[tm] = i);
+  const end = Math.min(i0 + 24, H.time.length);
+  const ticks = [], dBars = [], hBars = [];
+  let best = null;
+  for(let i = i0; i < end; i++){
+    const k = i - i0, hr = +H.time[i].slice(11, 13), ai = aq[H.time[i]];
+    const p10 = ai === undefined ? null : A.pm10[ai], p25 = ai === undefined ? null : A.pm2_5[ai];
+    const gi = Math.max(gradeIdx(p10, PM10_MAX), gradeIdx(p25, PM25_MAX));
+    const lab = k === 0 ? t('now') : fmtHour(hr);
+    dBars.push(`<i style="--c:${gColor(gi)}" title="${esc(lab)} · ${gi < 0 ? '--' : esc(grade(gi))}${p25 != null ? ' · PM2.5 ' + Math.round(p25) : ''}"></i>`);
+    const hv = (H.relative_humidity_2m || [])[i];
+    hBars.push(`<i style="--h:${hv == null ? 4 : Math.max(6, Math.min(100, hv))}%;--c:${hv == null ? 'rgba(255,255,255,.2)' : hv < 40 ? '#f5b85b' : hv <= 60 ? '#7ed7a8' : '#6ec6ff'}" title="${esc(lab)} · ${hv == null ? '--' : Math.round(hv) + '%'}"></i>`);
+    if(k % 6 === 0) ticks.push(`<span style="grid-column:${k + 1} / span 6">${esc(lab)}</span>`);
+    if(gi >= 0){ const sc = gi * 1000 + (p25 || 0); if(!best || sc < best.sc) best = {sc, lab}; }
+  }
+  const has = dBars.length && best;
+  $('dStrip').innerHTML = `<div class="shead"><span>${esc(t('next24'))}</span>${has ? `<span class="best">${esc(t('bestTime', {t: best.lab}))}</span>` : ''}</div>` +
+    `<div class="sbars" style="--n:${dBars.length || 24}">${dBars.join('')}</div><div class="sticks" style="--n:${dBars.length || 24}">${ticks.join('')}</div>`;
+  $('hStrip').innerHTML = `<div class="shead"><span>${esc(t('humNext'))}</span></div>` +
+    `<div class="sbars hbars" style="--n:${hBars.length || 24}">${hBars.join('')}</div><div class="sticks" style="--n:${hBars.length || 24}">${ticks.join('')}</div>`;
+}
+function setDustLook(worst, i10, i25){
+  const face = worst < 0 ? NOFACE : faceSVG(worst);
+  $('qFace').innerHTML = face; $('dFace').innerHTML = face;
+  $('qDust').dataset.g = worst; $('dHero').dataset.g = worst;
+  $('dHero').style.setProperty('--c', gColor(worst));
+  $('dGrade').textContent = worst < 0 ? '--' : grade(worst);
+  const withPM = (name, pm) => new RegExp(pm.replace('.', '[.,]'), 'i').test(name) ? name : name + ' ' + pm;
+  $('dBasis').textContent = worst < 0 ? t('noAir') : t('basedOn', {p: i25 >= i10 ? withPM(t('ultrafine'), 'PM2.5') : withPM(t('dust'), 'PM10')});
+  // 생활 지수
+  const g = worst;
+  renderLife('dLife', [
+    ['outdoor', g < 0 ? -1 : [0, 0, 2, 2][g]],
+    ['vent', g < 0 ? -1 : [0, 0, 1, 2][g]],
+    ['mask', g < 0 ? -1 : [0, 0, 1, 2][g], g < 0 ? '' : t(['maskNo', 'maskNo', 'maskRec', 'maskMust'][g])],
+    ['sensitive', g < 0 ? -1 : [0, 1, 2, 2][g]]
+  ]);
+}
+function setHumLook(h){
+  $('qDrop').innerHTML = DROP;
+  const zone = h == null ? -1 : h < 40 ? 0 : h <= 60 ? 1 : 2;
+  $('qHumBox').dataset.z = zone;
+  $('qHumMark').style.left = Math.max(0, Math.min(100, h || 0)) + '%';
+  $('qHumMark').hidden = h == null;
+  renderLife('hLife', [
+    ['laundry', h == null ? -1 : h < 50 ? 0 : h < 70 ? 1 : 2],
+    ['skin', h == null ? -1 : h < 30 ? 2 : h < 40 ? 1 : 0],
+    ['mold', h == null ? -1 : h <= 60 ? 0 : h <= 75 ? 1 : 2]
+  ]);
+}
+// 화면의 날씨 숫자를 비움 (다른 지역 값이 남아 보이지 않게)
+function clearWeather(){
+  ['nowTemp', 'feels', 'tmin', 'tmax', 'wind', 'pop', 'hum'].forEach(id => $(id).textContent = '--');
+  $('qHum').textContent = '--%'; $('qDust').querySelector('b').textContent = '--';
+  $('qDust').style.setProperty('--c', gColor(-1)); $('nowIcon').innerHTML = icon('cloud');
+  ['r10', 'r25'].forEach(id => { $(id).querySelector('.pmval b').textContent = '--'; $(id).querySelector('.badge').textContent = '--'; $(id).style.setProperty('--c', gColor(-1)); });
+  $('dustTip').textContent = ''; $('humTip').textContent = '';
+  setDustLook(-1, -1, -1); setHumLook(null); $('dStrip').innerHTML = ''; $('hStrip').innerHTML = '';
+  $('hcells').innerHTML = ''; $('tline').innerHTML = ''; $('nowDesc').textContent = t('loading');
+  if(WIDGET) $('wHours').innerHTML = '';
+}
+async function load(){
+  const token = ++loadToken, place = {...current};
+  const key = place.lat + ',' + place.lon + '|' + place.name, ck = place.lat + ',' + place.lon;
+  if(key !== shownKey){ shownKey = key; applyPlace(matchCity(place)); clearWeather(); }
+  renderChips();
+  showErr('');
+  $('updated').textContent = t('loading');
+  // 날씨는 꼭 필요, 미세먼지는 실패해도 날씨는 보여줌
+  const airP = fetchAir(place.lat, place.lon);
+  try{
+    const w = await getJSON(API.weather(place.lat, place.lon));
+    const a = await airP;
+    if(token !== loadToken) return;          // 그 사이 다른 지역을 골랐으면 버림
+    cacheSet('wx', ck, {w, a, at: Date.now()}, 8);
+    render(w, a || EMPTY_AIR);
+    lastLoad = Date.now();
+    $('updated').textContent = t('updatedAt', {t: fmtTime(new Date())});
+    if(!a) showErr(t('errAir'));
+  }catch(err){
+    if(token !== loadToken) return;
+    const c = cacheGet('wx', ck);
+    if(c){
+      render(c.w, c.a || EMPTY_AIR);
+      const st = fmtStamp(new Date(c.at));
+      $('updated').textContent = t('savedAt', {t: st});
+      showErr(t('errStale', {t: st}));
+    } else {
+      clearWeather();
+      $('nowDesc').textContent = t('disconnected');
+      $('updated').textContent = t('offline');
+      let framed = false; try{ framed = window.top !== window; }catch(e){ framed = true; }
+      showErr(framed
+        ? t('errPreview')
+        : t('errNet', {e: err.message}));
+    }
+  }
+}
+
+const num = (v, d = 0) => (v == null || !isFinite(v)) ? '--' : (d ? (+v).toFixed(d) : Math.round(v));
+function render(w, a){
+  const c = w.current, H = w.hourly;
+  a = a && a.current ? a : EMPTY_AIR;
+  if(!a.hourly || !a.hourly.time) a = {...a, hourly: EMPTY_AIR.hourly};
+  const nowKey = c.time.slice(0, 13);
+  let i0 = H.time.findIndex(t => t.slice(0, 13) === nowKey); if(i0 < 0) i0 = 0;
+  const [txt, kind] = wmo(c.weather_code);
+  $('nowIcon').innerHTML = icon(kind, c.is_day);
+  $('nowTemp').textContent = num(c.temperature_2m);
+  $('nowDesc').textContent = txt;
+  $('feels').textContent = num(c.apparent_temperature) + '°';
+  $('wind').textContent = num(c.wind_speed_10m, 1) + 'm/s';
+  $('pop').textContent = num((H.precipitation_probability || [])[i0]) + '%';
+  if(w.daily){ $('tmin').textContent = num(w.daily.temperature_2m_min[0]) + '°'; $('tmax').textContent = num(w.daily.temperature_2m_max[0]) + '°'; }
+
+  const p10 = a.current.pm10, p25 = a.current.pm2_5;
+  const i10 = gradeIdx(p10, PM10_MAX), i25 = gradeIdx(p25, PM25_MAX);
+  setPM('r10', p10, i10, PM10_MAX, 180);
+  setPM('r25', p25, i25, PM25_MAX, 90);
+  const worst = Math.max(i10, i25);
+  $('dustTip').textContent = worst < 0 ? t('noAir') : t('adv' + worst) + (a._src === 'global' ? ' ' + t('airGlobal') : '');
+  $('dustTip').style.setProperty('--c', gColor(worst));
+  const q = $('qDust'); q.style.setProperty('--c', gColor(worst));
+  q.querySelector('b').textContent = worst < 0 ? '--' : grade(worst);
+  setDustLook(worst, i10, i25);
+
+  const h = c.relative_humidity_2m;
+  $('hum').textContent = num(h); $('qHum').textContent = num(h) + '%';
+  $('humMark').style.left = Math.max(0, Math.min(100, h || 0)) + '%';
+  $('humTip').textContent = h == null ? '' : t('hum' + (h < 30 ? 0 : h < 40 ? 1 : h <= 60 ? 2 : h <= 75 ? 3 : 4));
+  setHumLook(h);
+  renderHourly(w, a, i0);
+  if(!WIDGET) renderStrips(w, a, i0);
+}
+function setPM(id, v, gi, maxes, scaleMax){
+  const row = $(id);
+  row.style.setProperty('--c', gColor(gi));
+  row.querySelector('.pmval b').textContent = v == null ? '--' : Math.round(v);
+  row.querySelector('.badge').textContent = gi < 0 ? '--' : grade(gi);
+  const p = x => (Math.min(x, scaleMax) / scaleMax * 100).toFixed(1) + '%';
+  const m = row.querySelector('.meter');
+  // 등급 경계에서 부드럽게 이어지는 그라데이션
+  m.style.background = `linear-gradient(90deg,var(--g1) 0,var(--g1) ${p(maxes[0] * .8)},var(--g2) ${p(maxes[0] * 1.2)},var(--g2) ${p(maxes[1] * .9)},var(--g3) ${p(maxes[1] * 1.1)},var(--g3) ${p(maxes[2] * .92)},var(--g4) ${p(maxes[2] * 1.08)},var(--g4) 100%)`;
+  m.querySelector('i').style.left = p(v || 0);
+}
+const CELL = 72;
+function renderHourly(w, a, i0){
+  const H = w.hourly, A = a.hourly;
+  const aq = {}; A.time.forEach((t, i) => aq[t] = i);
+  const end = Math.min(i0 + 24, H.time.length);
+  const temps = [], cells = [];
+  for(let i = i0; i < end; i++){
+    const ts = H.time[i], hr = +ts.slice(11, 13);
+    const [txt, kind] = wmo(H.weather_code[i]);
+    const ai = aq[ts];
+    const gi = ai === undefined ? -1 : Math.max(gradeIdx(A.pm10[ai], PM10_MAX), gradeIdx(A.pm2_5[ai], PM25_MAX));
+    temps.push(H.temperature_2m[i]);
+    cells.push(
+      `<div class="hc${i === i0 ? ' nowc' : ''}" title="${esc(txt)}${gi >= 0 ? ' · ' + esc(t('dust')) + ' ' + grade(gi) : ''}">` +
+      `<div class="hd">${hr === 0 && i !== i0 ? esc(t('tomorrow')) : ''}</div><div class="ht">${i === i0 ? esc(t('now')) : fmtHour(hr)}</div>` +
+      `<div class="hi">${icon(kind, H.is_day ? H.is_day[i] : 1)}</div><div class="gap"></div>` +
+      `<div class="hp">☂ ${num((H.precipitation_probability || [])[i])}%</div>` +
+      `<div class="hh">💧 ${num((H.relative_humidity_2m || [])[i])}%</div>` +
+      `<div class="hb" style="--c:${gColor(gi)}"></div></div>`);
+  }
+  $('hcells').innerHTML = cells.join('');
+  drawTempLine(temps);
+  if(WIDGET){
+    const parts = [];
+    for(let i = i0 + 1; i < Math.min(i0 + 7, H.time.length); i++){
+      const ai = aq[H.time[i]], gi = ai === undefined ? -1 : Math.max(gradeIdx(A.pm10[ai], PM10_MAX), gradeIdx(A.pm2_5[ai], PM25_MAX));
+      parts.push(`<div><small>${fmtHour(+H.time[i].slice(11, 13))}</small><span class="wi">${icon(wmo(H.weather_code[i])[1], H.is_day ? H.is_day[i] : 1)}</span><b>${num(H.temperature_2m[i])}°</b><i style="--c:${gColor(gi)}"></i></div>`);
+    }
+    $('wHours').innerHTML = parts.join('');
+  }
+  $('hscroll').scrollLeft = 0;
+}
+function drawTempLine(raw){
+  const svg = $('tline'), n = raw.length, W = n * CELL, Hh = 66, pad = 22;
+  const valid = raw.filter(t => t != null && isFinite(t));
+  if(!valid.length){ svg.innerHTML = ''; return; }
+  let last = valid[0];
+  const temps = raw.map(t => (t != null && isFinite(t)) ? (last = t) : last);
+  svg.setAttribute('width', W); svg.setAttribute('viewBox', `0 0 ${W} ${Hh}`);
+  const lo = Math.min(...temps), hi = Math.max(...temps), span = Math.max(1, hi - lo);
+  const pts = temps.map((t, i) => [i * CELL + CELL / 2, pad + (1 - (t - lo) / span) * (Hh - pad - 6)]);
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for(let i = 0; i < pts.length - 1; i++){
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    d += ` C${p1[0] + (p2[0] - p0[0]) / 6},${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6},${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]},${p2[1]}`;
+  }
+  svg.innerHTML = `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/>` +
+    pts.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="${i === 0 ? 5 : 3.5}" fill="${i === 0 ? 'var(--accent)' : '#fff'}"/>` +
+      `<text x="${x}" y="${y - 10}">${num(raw[i])}°</text>`).join('');
+}
+$('hPrev').onclick = () => $('hscroll').scrollBy({left: -CELL * 4, behavior: 'smooth'});
+$('hNext').onclick = () => $('hscroll').scrollBy({left: CELL * 4, behavior: 'smooth'});
+
+function renderChips(){
+  const list = places.some(p => samePlace(p, current)) ? places : [current, ...places];
+  $('chips').innerHTML = list.map((p, i) => `<button class="chip${samePlace(p, current) ? ' on' : ''}" data-i="${i}">${esc(p.name)}</button>`).join('');
+  $('chips').onclick = e => { const b = e.target.closest('.chip'); if(b) choose(list[+b.dataset.i], false); };
+  $('chips').hidden = list.length < 2;
+}
+
+/* ───────── 6. 지도 (OpenFreeMap + MapLibre, 키·주소 확인 없이 동작) ───────── */
+let mapStatus = '';
+function mapMsg(el, html){
+  let d = el.parentElement.querySelector('.mapmsg');
+  if(!d){ d = document.createElement('div'); d.className = 'mapmsg over'; el.parentElement.appendChild(d); }
+  d.innerHTML = html;
+}
+function clearMapMsg(el){ const d = el.parentElement.querySelector('.mapmsg'); if(d) d.remove(); }
+// 지도 프로그램(약 800KB)은 지도를 처음 볼 때만 받아요 → 첫 화면이 빨라짐
+let mapLibP = null;
+function loadMapLib(){
+  if(typeof maplibregl !== 'undefined') return Promise.resolve();
+  if(mapLibP) return mapLibP;
+  mapLibP = new Promise((res, rej) => {
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'vendor/maplibre-gl.css'; document.head.appendChild(css);
+    const s = document.createElement('script'); s.src = 'vendor/maplibre-gl.js'; s.async = true;
+    s.onload = () => typeof maplibregl !== 'undefined' ? res() : rej(new Error('maplibre'));
+    s.onerror = () => { mapLibP = null; s.remove(); rej(new Error('maplibre')); };
+    document.head.appendChild(s);
+  });
+  return mapLibP;
+}
+function makeMap(el, lat, lon, zoom){
+  if(typeof maplibregl === 'undefined'){ mapStatus = t('mapNoLib'); mapMsg(el, esc(t('mapNoLib'))); return null; }
+  let m;
+  try{
+    m = new maplibregl.Map({ container: el, style: CFG.mapStyle, center: [lon, lat], zoom, attributionControl: {compact: true}, dragRotate: false, pitchWithRotate: false });
+  }catch(e){ mapStatus = 'WebGL off'; mapMsg(el, esc(t('mapNoGL'))); return null; }
+  m.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
+  m.touchZoomRotate.disableRotation();
+  let ok = false;
+  m.on('load', () => { ok = true; mapStatus = 'OK'; clearMapMsg(el); });
+  m.on('error', e => { if(!ok){ mapStatus = 'tiles.openfreemap.org ✕'; mapMsg(el, esc(t('mapFail'))); } });
+  setTimeout(() => { if(!ok){ mapStatus = 'timeout'; mapMsg(el, esc(t('mapSlow'))); } }, 15000);
+  return m;
+}
+const pinEl = (cls, text, title) => { const d = document.createElement('div'); d.className = 'npin ' + cls; d.textContent = text || ''; if(title) d.title = title; return d; };
+
+// 메인 화면 지도: 지금 위치 + 주변 명소 번호 핀
+let mainMap = null, mainMarkers = [];
+let mainMapList = [], mainMapSeen = false;
+// 메인 지도는 화면에 가까워졌을 때 처음 만들어요
+if(!WIDGET && 'IntersectionObserver' in window){
+  const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList); } }, {rootMargin: '400px'});
+  io.observe($('mainMap'));
+} else mainMapSeen = true;
+function renderMainMap(list){
+  if(WIDGET) return;   // 위젯 모드에선 지도를 만들지 않아 가볍게
+  mainMapList = list;
+  if(!mainMapSeen) return;
+  if(typeof maplibregl === 'undefined'){
+    loadMapLib().then(() => renderMainMap(mainMapList), () => makeMap($('mainMap'), current.lat, current.lon, 12));
+    return;
+  }
+  if(!mainMap){ mainMap = makeMap($('mainMap'), current.lat, current.lon, 12); if(!mainMap) return; }
+  mainMarkers.forEach(m => m.remove()); mainMarkers = [];
+  mainMarkers.push(new maplibregl.Marker({element: pinEl('me', '', t('meHere'))}).setLngLat([current.lon, current.lat]).addTo(mainMap));
+  const pts = [[current.lon, current.lat]];
+  list.slice(0, 6).forEach((x, i) => {
+    if(!isFinite(x.lat)) return;
+    const el = pinEl('', i + 1, x.name);
+    el.onclick = () => { const li = $('nearList').querySelector(`li[data-i="${i}"]`); if(li) li.click(); };
+    mainMarkers.push(new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap));
+    pts.push([x.lon, x.lat]);
+  });
+  if(pts.length > 1){
+    const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+    mainMap.fitBounds(b, {padding: 40, maxZoom: 14, duration: 600});
+  } else mainMap.jumpTo({center: [current.lon, current.lat], zoom: 12});
+}
+
+// 지역 고르기 지도
+let map = null, pickMarker = null, gmap = null, gmarker = null, pick = null;
+const gKey = () => store.get('gkey', '') || CFG.googleMapsKey;
+function initMap(){
+  if(map){ setTimeout(() => { map.resize(); if(!pick){ map.jumpTo({center: [current.lon, current.lat], zoom: 11}); pickMarker && pickMarker.setLngLat([current.lon, current.lat]); } }, 60); return; }
+  if(gmap) return;
+  const key = gKey();
+  if(!key && typeof maplibregl === 'undefined'){
+    loadMapLib().then(initMap, () => { makeMap($('map'), current.lat, current.lon, 11); });
+    return;
+  }
+  if(key){
+    window.__gm = () => {
+      gmap = new google.maps.Map($('map'), {center: {lat: current.lat, lng: current.lon}, zoom: 10, streetViewControl: false, mapTypeControl: false, fullscreenControl: false});
+      gmarker = new google.maps.Marker({position: {lat: current.lat, lng: current.lon}, map: gmap});
+      gmap.addListener('click', e => setPick(e.latLng.lat(), e.latLng.lng()));
+    };
+    const s = document.createElement('script');
+    s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&callback=__gm&language=ko&region=KR';
+    s.async = true;
+    s.onerror = () => { toast(t('googleFail')); useFreeMap(); };
+    document.head.appendChild(s);
+  } else useFreeMap();
+}
+function useFreeMap(){
+  if(map) return;
+  map = makeMap($('map'), current.lat, current.lon, 11);
+  if(!map) return;
+  pickMarker = new maplibregl.Marker({element: pinEl('me', '', t('meHere'))}).setLngLat([current.lon, current.lat]).addTo(map);
+  map.on('click', e => setPick(e.lngLat.lat, e.lngLat.lng));
+  setTimeout(() => map.resize(), 80);
+}
+
+/* ───────── 7. 지역 설정 시트 ───────── */
+let lastFocus = null;
+function openSheet(){
+  lastFocus = document.activeElement;
+  $('sheetBg').hidden = false; renderSaved(); renderHistory(); initMap();
+  setTimeout(() => $('q').focus({preventScroll: true}), 60);
+}
+function closeSheet(){ $('sheetBg').hidden = true; if(lastFocus) lastFocus.focus(); }
+$('openSettings').onclick = openSheet;
+$('closeSheet').onclick = closeSheet;
+$('sheetBg').addEventListener('click', e => { if(e.target === $('sheetBg')) closeSheet(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !$('sheetBg').hidden) closeSheet(); });
+
+const renderPicks = () => { $('picks').innerHTML = CITIES.map((c, i) => `<button data-i="${i}">${esc(cityLabel(c))}</button>`).join(''); };
+renderPicks();
+$('picks').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  const c = CITIES[+b.dataset.i];
+  choose({name: cityLabel(c), lat: c.lat, lon: c.lon}, true);
+});
+
+function choose(p, save){
+  pick = null; $('pickRow').hidden = true;
+  current = {name: p.name, lat: round4(p.lat), lon: round4(p.lon)};
+  store.set('current', current);
+  if(save && !places.some(x => samePlace(x, current))){ places.push(current); store.set('places', places); }
+  try{ if(location.search && !WIDGET) history.replaceState(null, '', location.pathname); }catch(e){}
+  closeSheet(); window.scrollTo({top: 0, behavior: 'smooth'}); load();
+}
+function renderSaved(){
+  $('savedList').innerHTML = places.length ? places.map((p, i) =>
+    `<li><button class="go${samePlace(p, current) ? ' cur' : ''}" data-i="${i}">${esc(p.name)}<small>${p.lat.toFixed(2)}, ${p.lon.toFixed(2)}</small></button>` +
+    `<button class="del" data-del="${i}" aria-label="${esc(t('del', {name: p.name}))}">✕</button></li>`).join('')
+    : '<li class="empty">' + esc(t('savedEmpty')) + '</li>';
+}
+$('savedList').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  if(b.dataset.del !== undefined){ places.splice(+b.dataset.del, 1); store.set('places', places); renderSaved(); renderChips(); }
+  else choose(places[+b.dataset.i], false);
+});
+
+let lastResults = [], searchToken = 0;
+$('searchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('q').value.trim(); if(q.length < 2){ toast(t('twoChars')); return; }
+  if(/^[ㄱ-ㅎㅏ-ㅣ\s]+$/.test(q)){ $('results').innerHTML = '<p class="hint">자음·모음만으로는 찾을 수 없어요. 지역 이름을 완성해서 입력해 주세요.</p>'; return; }
+  const token = ++searchToken;
+  $('results').innerHTML = '<p class="hint">' + esc(t('searching')) + '</p>';
+  try{
+    // ① 앱에 들어 있는 추천 도시 (정확한 위치) ② Open-Meteo 지명 검색 ③ 한글 검색이거나 결과가 적으면 OSM 검색도 합침
+    const ql = q.toLowerCase().replace(/\s+/g, '');
+    let res = CITIES.filter(c => [c.ko, c.en, ...c.alias].some(x => { const xl = x.toLowerCase().replace(/\s+/g, ''); return xl === ql || (ql.length >= 2 && xl.startsWith(ql)); }))
+      .map(c => ({name: cityLabel(c), lat: c.lat, lon: c.lon, sub: LG.regionName(c.cc) + ' · ' + t('picks')}));
+    let firstErr = null, geoN = 0;
+    try{
+      const d = await getJSON(API.geo(q), 8000);
+      const g = (d.results || []).map(r => ({name: r.name, lat: r.latitude, lon: r.longitude, sub: [r.admin2, r.admin1, r.country].filter(Boolean).join(', ')}));
+      geoN = g.length; res = res.concat(g);
+    }catch(err){ firstErr = err; }
+    if(geoN < 3 && (/[가-힣]/.test(q) || res.length < 2)){
+      try{
+        const n = await getJSON(API.nomSearch(q), 8000);
+        res = res.concat((Array.isArray(n) ? n : []).map(r => ({name: (r.name || shortName(r)).slice(0, 24), lat: +r.lat, lon: +r.lon, sub: r.display_name || ''})));
+      }catch(err){ if(firstErr && !res.length) throw firstErr; }
+    }
+    // 같은 곳(3km 이내) 중복 제거
+    const uniq = [];
+    res.forEach(r => { if(isFinite(r.lat) && isFinite(r.lon) && !uniq.some(u => km(u, r) < 3)) uniq.push(r); });
+    res = uniq.slice(0, 10);
+    if(token !== searchToken) return;
+    lastResults = res;
+    $('results').innerHTML = lastResults.length
+      ? lastResults.map((r, i) => `<button data-i="${i}">${esc(r.name)}<small>${esc(r.sub)}</small></button>`).join('')
+      : '<p class="hint">' + esc(t('noResults')) + '</p>';
+  }catch(err){ if(token === searchToken) $('results').innerHTML = '<p class="hint">' + esc(t('searchFail', {e: err.message})) + '</p>'; }
+});
+// 검색 결과를 누르면 바로 그 지역으로 이동 (저장 목록에도 추가)
+$('results').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  const r = lastResults[+b.dataset.i]; if(!r) return;
+  $('results').innerHTML = ''; $('q').value = '';
+  addHistory(r);
+  choose({name: r.name, lat: r.lat, lon: r.lon}, true);
+  toast(t('loadingPlace', {name: r.name}));
+});
+
+/* 검색 기록: 검색해서 고른 도시·지역·나라 (이 기기에만 저장, 최대 15개) */
+const HIST_MAX = 15;
+let searchHist = (() => { const h = store.get('history', []); return Array.isArray(h) ? h.filter(x => x && isFinite(x.lat) && isFinite(x.lon) && x.name) : []; })();
+function addHistory(r){
+  const item = {name: String(r.name).slice(0, 40), sub: String(r.sub || '').slice(0, 80), lat: round4(+r.lat), lon: round4(+r.lon)};
+  searchHist = [item, ...searchHist.filter(x => !(x.name === item.name && km(x, item) < 1))].slice(0, HIST_MAX);
+  store.set('history', searchHist);
+}
+function renderHistory(){
+  const box = $('history');
+  const show = searchHist.length && !$('q').value.trim() && !$('results').children.length;
+  box.hidden = !show;
+  if(!show){ box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="hhead"><span>${esc(t('recent'))}</span><button type="button" class="linkbtn" id="histClear">${esc(t('clearAll'))}</button></div>` +
+    '<ul>' + searchHist.map((h, i) => `<li><button type="button" class="hgo" data-i="${i}"><span aria-hidden="true">🕘</span> ${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</button>` +
+      `<button type="button" class="hdel" data-hdel="${i}" aria-label="${esc(t('delHist', {name: h.name}))}" title="${esc(t('delHist', {name: h.name}))}">✕</button></li>`).join('') + '</ul>';
+}
+$('history').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  if(b.id === 'histClear'){ searchHist = []; store.set('history', searchHist); renderHistory(); toast(t('histCleared')); return; }
+  if(b.dataset.hdel !== undefined){ searchHist.splice(+b.dataset.hdel, 1); store.set('history', searchHist); renderHistory(); $('q').focus({preventScroll: true}); return; }
+  const h = searchHist[+b.dataset.i]; if(!h) return;
+  addHistory(h);   // 다시 고른 기록은 맨 위로
+  choose({name: h.name, lat: h.lat, lon: h.lon}, true);
+  toast(t('loadingPlace', {name: h.name}));
+});
+$('q').addEventListener('input', () => { if(!$('q').value.trim()){ $('results').innerHTML = ''; } renderHistory(); });
+new MutationObserver(renderHistory).observe($('results'), {childList: true});
+
+$('gpsBtn').onclick = () => {
+  if(!navigator.geolocation){ toast(t('geoUnsupported')); return; }
+  if(!window.isSecureContext){ toast(t('geoInsecure')); return; }
+  toast(t('geoFinding'));
+  navigator.geolocation.getCurrentPosition(
+    pos => setPick(pos.coords.latitude, pos.coords.longitude),
+    err => toast(err.code === 1 ? t('geoDenied') : t('geoFail')),
+    {enableHighAccuracy: false, timeout: 10000, maximumAge: 600000}
+  );
+};
+
+async function setPick(lat, lon, name){
+  pick = {lat: round4(lat), lon: round4(lon)};
+  $('pickRow').hidden = false;
+  setTimeout(() => $('pickRow').scrollIntoView({behavior: 'smooth', block: 'nearest'}), 50);
+  $('pickInfo').textContent = t('pickedAt', {lat: pick.lat.toFixed(4), lon: pick.lon.toFixed(4)});
+  $('pickName').value = name || '';
+  if(map && pickMarker){ pickMarker.setLngLat([lon, lat]); map.flyTo({center: [lon, lat], zoom: Math.max(map.getZoom(), 11)}); }
+  if(gmap){ gmarker.setPosition({lat, lng: lon}); gmap.panTo({lat, lng: lon}); }
+  if(!name){
+    $('pickName').placeholder = t('nameFinding');
+    try{ const r = await reverseInfo(pick.lat, pick.lon); if(!$('pickName').value) $('pickName').value = r.name; }catch(e){}
+    $('pickName').placeholder = t('pickPh');
+  }
+}
+$('savePick').onclick = () => {
+  if(!pick) return;
+  choose({name: $('pickName').value.trim() || t('placeAt', {lat: pick.lat.toFixed(2), lon: pick.lon.toFixed(2)}), lat: pick.lat, lon: pick.lon}, true);
+};
+$('gkey').value = store.get('gkey', '');
+$('saveKey').onclick = () => { store.set('gkey', $('gkey').value.trim()); location.reload(); };
+$('clearKey').onclick = () => { store.set('gkey', ''); location.reload(); };
+
+/* ───────── 8. 연결 점검 (문제 원인 찾기) ───────── */
+async function runDiag(){
+  const box = $('diagOut'); box.innerHTML = '<li>' + esc(t('dRun')) + '</li>';
+  const rows = [];
+  const add = (ok, name, msg) => { rows.push({ok, name, msg}); box.innerHTML = rows.map(r =>
+    `<li class="${r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'warn'}"><b>${r.ok === true ? '✅' : r.ok === false ? '❌' : '⚠️'} ${esc(r.name)}</b><span>${esc(r.msg)}</span></li>`).join(''); };
+  const timed = (p, ms = 9000) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error(t('timeout'))), ms))]);
+  const img = src => timed(new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i.naturalWidth); i.onerror = () => rej(new Error('blocked')); i.src = src; }));
+  const fileMode = location.protocol === 'file:';
+  add(window.isSecureContext ? true : null, t('dMode'), (fileMode ? t('dFile') : t('dHost', {h: location.host})) + (window.isSecureContext ? '' : ' — ' + t('dNoGps')));
+  add(navigator.onLine, t('dNet'), navigator.onLine ? t('dOnline') : t('offline'));
+  const probe = async (name, url, ms = 9000, opt) => { try{ await getJSON(url, ms, opt); add(true, name, t('dOk', {h: new URL(url).host})); return true; } catch(e){ add(false, name, t('dFail', {h: new URL(url).host, e: e.message})); return false; } };
+  await probe(t('dWeather'), API.weather(current.lat, current.lon));
+  await probe(t('dAir'), API.air(current.lat, current.lon));
+  if(await probe(t('dPhotoInfo'), 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&meta=siteinfo')){
+    try{ await img(thumbOf('Colosseo_2020.jpg', 120) + '&t=' + Date.now()); add(true, t('dPhoto'), t('dPhotoOk')); }
+    catch(e){ add(false, t('dPhoto'), t('dPhotoBad')); }
+  }
+  await probe(t('dSights'), API.sparql('ASK { wd:Q90 ?p ?o }'));
+  await probe(t('dTips'), API.voy('action=query&meta=siteinfo'));
+  await probe(t('dMap'), CFG.mapStyle);
+  await loadMapLib().catch(() => {});
+  add(typeof maplibregl !== 'undefined', t('dMapLib'), typeof maplibregl !== 'undefined' ? t('dMapOk', {s: mapStatus || '-'}) : t('dMapBad'));
+  try{
+    const p = navigator.permissions ? await navigator.permissions.query({name: 'geolocation'}) : null;
+    const st = !window.isSecureContext ? t('dGeoNA') : p ? ({granted: t('dGeoGranted'), denied: t('dGeoDenied'), prompt: t('dGeoPrompt')})[p.state] : t('dUnknown');
+    add(!window.isSecureContext || (p && p.state === 'denied') ? false : true, t('dGeo'), st);
+  }catch(e){ add(null, t('dGeo'), t('dUnknown')); }
+  add(bgStatus === 'stOk' ? true : bgStatus === 'stWait' ? null : false, t('dBg'), t(bgStatus));
+  $('diagCopy').hidden = false;
+  $('diagCopy').onclick = async () => {
+    const txt = rows.map(r => (r.ok === true ? 'OK ' : r.ok === false ? 'FAIL ' : 'WARN ') + r.name + ': ' + r.msg).join('\n') + '\n' + navigator.userAgent;
+    try{ await navigator.clipboard.writeText(txt); toast(t('copiedDiag')); }catch(e){ prompt(t('copyThis'), txt); }
+  };
+}
+$('diagBtn').onclick = runDiag;
+$('footDiag').onclick = () => { openSheet(); setTimeout(() => { $('diag').open = true; $('diag').scrollIntoView({behavior: 'smooth'}); runDiag(); }, 120); };
+
+/* ───────── 9. 공유·설치·시작 ───────── */
+$('shareBtn').onclick = async () => {
+  const u = new URL(location.href.split('?')[0]);
+  u.searchParams.set('name', current.name); u.searchParams.set('lat', current.lat); u.searchParams.set('lon', current.lon);
+  const data = {title: 'NEON SKY · ' + current.name, text: t('shareText', {name: current.name}), url: u.toString()};
+  try{
+    if(navigator.share){ await navigator.share(data); return; }
+    await navigator.clipboard.writeText(u.toString()); toast(t('copied'));
+  }catch(e){ if(e.name !== 'AbortError') prompt(t('copyThis'), u.toString()); }
+};
+let deferredPrompt = null;
+const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; $('installBtn').hidden = false; });
+if(isIOS && !isStandalone) $('installBtn').hidden = false;
+$('installBtn').onclick = async () => {
+  if(deferredPrompt){ deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; $('installBtn').hidden = true; }
+  else if(isIOS) toast(t('installIOS'));
+};
+window.addEventListener('appinstalled', () => { $('installBtn').hidden = true; toast(t('installed')); });
+if('serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+$('refreshBtn').onclick = load;
+// 작은 위젯 창 열기 (Windows·Mac 바탕화면에 띄워두기용)
+$('widgetBtn').onclick = () => {
+  const u = new URL(location.href.split('?')[0]);
+  u.searchParams.set('widget', '1'); u.searchParams.set('name', current.name); u.searchParams.set('lat', current.lat); u.searchParams.set('lon', current.lon);
+  const w = window.open(u.toString(), 'neonsky_widget', 'popup=yes,width=380,height=460');
+  if(!w) location.href = u.toString();
+};
+if(WIDGET){
+  $('openApp').onclick = () => { const u = new URL(location.href.split('?')[0]); u.searchParams.set('name', current.name); u.searchParams.set('lat', current.lat); u.searchParams.set('lon', current.lon); window.open(u.toString(), '_blank'); };
+}
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && Date.now() - lastLoad > 10 * 60 * 1000) load(); });
+setInterval(() => { if(document.visibilityState === 'visible') load(); }, CFG.refreshMinutes * 60 * 1000);
+
+/* ───────── 10. 언어 선택 ───────── */
+// 지금 언어로 바뀌어야 하는 고정 문구 (각주·기준표 등)
+function renderStatic(){
+  // 언어에 따라 이름에 이미 'PM10/PM2.5'가 들어 있으면 아래 작은 글씨는 숨김 (중복 방지)
+  [['r10', 'PM10'], ['r25', 'PM2.5']].forEach(([id, pm]) => { const n = $(id).querySelector('.pmname'); const sm = n.querySelector('small'); sm.hidden = new RegExp(pm.replace('.', '[.,]'), 'i').test(n.querySelector('span').textContent); });
+  $('langName').textContent = LG.byCode[LANG].name;
+  $('scaleNote').textContent = t('dustScale') + ' PM10 ' + grade(0) + ' 0–30 · ' + grade(1) + ' 31–80 · ' + grade(2) + ' 81–150 · ' + grade(3) + ' 151+ / PM2.5 0–15 · 16–35 · 36–75 · 76+';
+  const A = (h, txt) => `<a href="${h}" target="_blank" rel="noopener">${esc(txt)}</a>`;
+  const off = isKo() ? A('https://www.airkorea.or.kr', t('officialName')) : A('https://aqicn.org', t('officialName'));
+  $('footWx').innerHTML = esc(t('footWeather')).replace('{src}', A('https://open-meteo.com', 'Open-Meteo')) + ' ' + esc(t('officialMeas')) + ' ' + off;
+  $('footCr').innerHTML = esc(t('footCredits')) + ' ' + A('https://commons.wikimedia.org', 'Wikimedia Commons') + ' / Wikipedia · ' +
+    esc(t('footMap')) + ' ' + A('https://openfreemap.org', 'OpenFreeMap') + ' © ' + A('https://www.openstreetmap.org/copyright', 'OpenStreetMap') + ' contributors · ' +
+    esc(t('footSights')) + ' ' + A('https://www.wikidata.org', 'Wikidata') + ' · ' + esc(t('footTips')) + ' ' + A('https://en.wikivoyage.org', 'Wikivoyage') + ' (CC BY-SA)';
+  $('tipsTr').hidden = LANG === 'en';
+}
+// 추천 도시 이름을 그 언어로 (한 번에 받아서 저장)
+function localizePicks(){
+  if(isKo()) return renderPicks();
+  wdLabels(CITIES.map(c => c.q)).then(() => { renderPicks(); renderSaved(); }).catch(() => {});
+}
+function buildLangList(filter){
+  const f = (filter || '').trim().toLowerCase();
+  const html = LG.REGIONS.map(r => {
+    const rows = r.countries.map(c => {
+      const cname = LG.regionName(c.cc);
+      let en = c.cc; try{ en = new Intl.DisplayNames(['en'], {type: 'region'}).of(c.cc); }catch(e){}
+      const langs = c.langs.filter(l => LG.byCode[l]);
+      const hay = (cname + ' ' + en + ' ' + c.cc + ' ' + langs.map(l => l + ' ' + LG.byCode[l].name).join(' ')).toLowerCase();
+      if(f && !hay.includes(f)) return '';
+      return `<li><span class="lc">${esc(cname)}</span><span class="ll">` +
+        langs.map(l => `<button data-code="${l}" lang="${l}" dir="${LG.byCode[l].dir}"${l === LANG ? ' class="on" aria-pressed="true"' : ''}>${esc(LG.byCode[l].name)}</button>`).join('') + '</span></li>';
+    }).join('');
+    return rows ? `<section><h3>${esc(t(r.key))}</h3><ul>${rows}</ul></section>` : '';
+  }).join('');
+  $('langList').innerHTML = html || '<p class="hint">' + esc(t('noResults')) + '</p>';
+  $('langAuto').classList.toggle('on', langChoice === 'auto');
+}
+let langFocus = null;
+function openLang(){ langFocus = document.activeElement; $('langQ').value = ''; buildLangList(''); $('langBg').hidden = false; setTimeout(() => $('langQ').focus({preventScroll: true}), 30); }
+function closeLang(){ $('langBg').hidden = true; if(langFocus) langFocus.focus(); }
+$('langBtn').onclick = openLang;
+$('closeLang').onclick = closeLang;
+$('langBg').addEventListener('click', e => { if(e.target === $('langBg')) closeLang(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !$('langBg').hidden) closeLang(); });
+$('langQ').addEventListener('input', e => buildLangList(e.target.value));
+function loadLang(code){
+  if(window.NEON_I18N[code]) return Promise.resolve();
+  return new Promise(res => { const s = document.createElement('script'); s.src = 'lang/' + code + '.js'; s.onload = s.onerror = () => res(); document.head.appendChild(s); });
+}
+function switchLang(choice){
+  const want = choice === 'auto' ? (LG.pickLang(navigator.languages || [navigator.language]) || 'en') : choice;
+  loadLang(want).then(() => applyLangChoice(choice));
+}
+function applyLangChoice(choice){
+  langChoice = choice;
+  try{ localStorage.setItem('neon_lang', JSON.stringify(choice)); }catch(e){}
+  const code = choice === 'auto' ? (LG.pickLang(navigator.languages || [navigator.language]) || 'en') : choice;
+  LANG = LG.setLang(code);
+  try{ const u = new URL(location.href); if(u.searchParams.has('lang')){ u.searchParams.delete('lang'); history.replaceState(null, '', u.toString()); } }catch(e){}
+  renderStatic(); localizePicks(); renderSaved(); renderChips(); renderHistory();
+  tipKey = 'See'; [...$('tipTabs').children].forEach(b => b.classList.toggle('on', b.dataset.k === 'See'));
+  shownKey = null; load();
+  closeLang();
+  toast(LG.byCode[LANG].name);
+}
+$('langList').addEventListener('click', e => { const b = e.target.closest('button[data-code]'); if(b) switchLang(b.dataset.code); });
+$('langAuto').onclick = () => switchLang('auto');
+renderStatic(); localizePicks();
+
+load();
+if(!WIDGET && !store.get('current', null) && !placeFromURL()) setTimeout(() => toast(t('setTip')), 1400);
+}
