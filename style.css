@@ -27,7 +27,7 @@ button{font:inherit;color:inherit}
 .bg img.on{opacity:1;transform:scale(1);animation:drift 40s ease-in-out infinite alternate 2.4s}
 .bg img.prev{transition:opacity 1.6s cubic-bezier(.25,.1,.25,1);animation:none}
 .bg img.prev.on{opacity:1}
-@keyframes drift{to{transform:scale(1.07) translate(-1.2%,-1%)}}
+@keyframes drift{to{transform:scale(1.04) translate(-.8%,-.6%)}}   /* 확대를 줄여 사진이 더 또렷하게 */
 /* 위·아래를 어둡게 → 글자가 항상 읽히게 */
 .shade{position:fixed;inset:0;z-index:-2;pointer-events:none;
   background:
@@ -505,3 +505,9 @@ html.widget .bgopen,html.widget .pullhint{display:none!important}
 }
 
 .bg img.prev.lq{filter:blur(14px) saturate(1.1);transform:scale(1.04)}
+
+/* '배경 전체 보기' 버튼: 넓은 화면에선 글자도 함께 */
+.bgopen{gap:6px;grid-auto-flow:column;width:auto;min-width:34px;padding:0 9px;border-radius:999px;font-size:13px;font-weight:600}
+.bgopen .bgl{display:none}
+@media(min-width:900px){.bgopen .bgl{display:inline}}
+@media (pointer:coarse){.bgopen{min-width:44px;height:44px}}

@@ -194,9 +194,10 @@ const PHOTO_W = (() => {
   const slow = c.saveData || /(^|-)(2g|3g)$/.test(c.effectiveType || '');
   const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width || innerWidth, screen.height || innerHeight) < 600;
   const wifi = c.type === 'wifi' || c.type === 'ethernet';
-  // 휴대폰은 데이터·속도를 위해 1920 (Android에서 와이파이로 확인되면 3840)
-  if(phone && !wifi) return need <= 1300 ? 1280 : 1920;
-  return need <= 1300 ? 1280 : (need <= 2050 || slow) ? 1920 : 3840;
+  // 세로로 긴 휴대폰 화면은 사진 '높이'가 모자라 1920이면 흐려 보여요 → 3840.
+  // 단, 데이터 절약 모드·느린 망·모바일 데이터로 확인되면(Android) 1920
+  if(phone) return (slow || c.type === 'cellular') ? 1920 : need <= 2050 ? 1920 : 3840;
+  return need <= 1300 ? 1280 : (need <= 2700 || slow) ? 1920 : 3840;   // 3840은 4K급 화면만 (서버에서 즉석 생성돼 느릴 때가 많음)
 })();
 // 배경으로 쓰기에 충분히 큰 원본인지 (작은 원본을 늘리면 흐릿해져요)
 const bigEnough = m => !m || !m.w ? true : (m.w >= 1600 && m.h >= 1000) || (m.h > m.w && m.w >= 1200);
@@ -487,26 +488,35 @@ $('bgBack').onclick = exitBg;
 $('bgPrevBtn').onclick = () => { stepPhoto(-1); };
 $('bgNextBtn').onclick = () => { stepPhoto(1); };
 $('bgUI').addEventListener('click', e => { if(e.target === $('bgUI')) $('bgUI').classList.toggle('quiet'); });   // 빈 곳을 누르면 글자 숨김/표시
-document.addEventListener('keydown', e => { if(BGV.on && e.key === 'Escape'){ exitBg(); e.preventDefault(); } });
+document.addEventListener('keydown', e => {
+  if(BGV.on && (e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'PageDown')){ exitBg(); e.preventDefault(); return; }
+  if(!BGV.on && (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') && atTop() && !blocked() && !e.repeat &&
+     !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '') && performance.now() - topSince > 250){ enterBg(); e.preventDefault(); }
+});
 const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
 const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden;
 // PC: 맨 위에 '머문 상태'에서 위로 더 굴리면 (관성 스크롤로 맨 위에 닿은 경우는 제외)
 let topSince = atTop() ? 0 : Infinity, wheelAcc = 0, wheelTimer = null;
 addEventListener('scroll', () => { if(atTop()){ if(topSince === Infinity) topSince = performance.now(); } else topSince = Infinity; }, {passive: true});
+// 휠 한 칸(트랙패드 한 번 쓸기)만으로 열고 닫힘.
+// 스크롤하다 관성으로 맨 위에 닿은 경우는 제외: '맨 위에서 새로 시작한' 휠 동작만 인정
+// (휠 신호가 0.18초 이상 끊겼다가 다시 시작되면 새 동작으로 봄)
+let bgLock = 0, lastWheel = 0, gestureOk = false;
 addEventListener('wheel', e => {
   if(blocked()) return;
+  const now = performance.now(), gap = now - lastWheel;
+  lastWheel = now;
+  // 브라우저마다 휠 단위가 달라서(파이어폭스는 '줄' 단위) 픽셀로 맞춤
+  const dyPx = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * innerHeight : e.deltaY;
+  if(gap > 180){ wheelAcc = 0; gestureOk = BGV.on || (atTop() && now - topSince > 120); }
+  if(now < bgLock || !gestureOk) return;
   if(BGV.on){
-    if(e.deltaY > 0){ wheelAcc += e.deltaY; if(wheelAcc > 80){ wheelAcc = 0; exitBg(); } }
-    clearTimeout(wheelTimer); wheelTimer = setTimeout(() => wheelAcc = 0, 200);
+    if(dyPx > 0){ wheelAcc += dyPx; if(wheelAcc >= 20){ wheelAcc = 0; bgLock = now + 600; gestureOk = false; exitBg(); topSince = now; } }
     return;
   }
-  if(!atTop() || e.deltaY >= 0 || performance.now() - topSince < 450){ if(wheelAcc){ wheelAcc = 0; springBack(); } return; }
-  wheelAcc += -e.deltaY;
-  document.documentElement.classList.add('dragging');
-  setPull(Math.min(1, wheelAcc / 420) * 0.35);
-  clearTimeout(wheelTimer);
-  if(wheelAcc > 220){ wheelAcc = 0; enterBg(); return; }
-  wheelTimer = setTimeout(() => { wheelAcc = 0; springBack(); }, 220);
+  if(!atTop() || dyPx >= 0){ wheelAcc = 0; return; }
+  wheelAcc += -dyPx;
+  if(wheelAcc >= 20){ wheelAcc = 0; bgLock = now + 600; gestureOk = false; enterBg(); }
 }, {passive: true});
 // 폰·태블릿: 맨 위에서 아래로 당기기 (고무줄처럼 따라오다 놓으면 열림)
 (() => {
@@ -524,15 +534,15 @@ addEventListener('wheel', e => {
     if(mode === 'pull'){
       if(dy <= 0 || Math.abs(dx) > Math.abs(dy)){ if(BGV.p) springBack(); return; }
       document.documentElement.classList.add('dragging');
-      setPull(rubber(dy) * 0.9);
+      setPull(Math.min(1, rubber(dy) * 1.8));
     }
   }, {passive: true});
   addEventListener('touchend', e => {
     if(!track) return; track = false;
     const c = e.changedTouches[0], ddx = c.clientX - x0, ddy = c.clientY - y0;
-    if(mode === 'pull'){ if(ddy > 110 && Math.abs(ddy) > Math.abs(ddx)) enterBg(); else springBack(); }
+    if(mode === 'pull'){ if(ddy > 50 && Math.abs(ddy) > Math.abs(ddx)) enterBg(); else springBack(); }   // 살짝 한 번만 당겨도 열림
     else if(mode === 'view'){
-      if(ddy < -70 && Math.abs(ddy) > Math.abs(ddx) * 1.3) exitBg();
+      if(ddy < -40 && Math.abs(ddy) > Math.abs(ddx) * 1.3) exitBg();
       else if(Math.abs(ddx) > 50 && Math.abs(ddx) > Math.abs(ddy) * 1.5) stepPhoto((ddx < 0) !== (LG.dir === 'rtl') ? 1 : -1);
     }
   }, {passive: true});
@@ -684,6 +694,8 @@ function galCard(k, i, label, file, loading){
 function renderCityInfo(city, ind, food, photos){
   $('glance').innerHTML = `<li><b>${esc(t('glIndustry'))}</b><span>${ind.slice(0, 2).map(esc).join(' · ')}</span></li>` +
     `<li><b>${esc(t('glFood'))}</b><span>${food.slice(0, 2).map(esc).join(' · ')}</span></li>`;
+  const fixed = (window.NEON_ITEM_FILES || {})[city.id];
+  if(fixed && !itemFiles[city.id]) itemFiles[city.id] = {ind: fixed.ind.slice(), food: fixed.food.slice()};
   const got = itemFiles[city.id] || {};
   const lm = photos.filter(p => photoName(p)).map(p => ({label: photoName(p), file: p.file}));
   gallery = {city, lm,
@@ -695,43 +707,74 @@ function renderCityInfo(city, ind, food, photos){
     `<h3>${esc(t('industry'))}</h3>` + row('ind', gallery.ind) +
     `<h3>${esc(t('specialties'))}</h3>` + row('food', gallery.food) +
     (ind.mt ? `<p class="fine">${esc(t('mtNote'))}</p>` : '');
-  if(!got.ind) findItemImages(city);
+  if(!got.ind || got.ind.some(x => !x) || got.food.some(x => !x)) findItemImages(city);
 }
 // 위키백과(영어)에서 그 항목의 대표 사진(자유 라이선스)을 찾음
 const ITEM_BAD = /(map|logo|flag|seal|emblem|locator|coat.of.arms|icon|diagram|chart|graph|montage|collage|svg)/i;
-async function wikiImages(q){
-  const hit = cacheGet('itemimg', q); if(hit) return hit;
+// 사진 찾기 1순위: 항목마다 미리 정해 둔 정확한 위키백과 문서 (cities.js 의 NEON_ITEM_TITLES)
+async function titleImages(titles){
+  const out = {}, need = [];
+  titles.forEach(ti => { const hit = cacheGet('itemt', ti); if(hit) out[ti] = hit.f; else need.push(ti); });
+  for(let i = 0; i < need.length; i += 45){
+    const part = need.slice(i, i + 45);
+    const d = await getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&prop=pageimages&piprop=name&pilicense=free' +
+      '&titles=' + encodeURIComponent(part.join('|')), 12000);
+    const q = d.query || {}, back = {};
+    part.forEach(ti => back[ti] = ti);
+    (q.normalized || []).forEach(n => { if(back[n.from]) back[n.to] = back[n.from]; });
+    (q.redirects || []).forEach(n => { if(back[n.from]) back[n.to] = back[n.from]; });
+    const got = {};
+    Object.values(q.pages || {}).forEach(pg => {
+      const src = back[pg.title]; if(!src) return;
+      const f = pg.pageimage && /\.(jpe?g|webp)$/i.test(pg.pageimage) && !ITEM_BAD.test(pg.pageimage) ? pg.pageimage.replace(/_/g, ' ') : '';
+      got[src] = f;
+    });
+    part.forEach(ti => { out[ti] = got[ti] || ''; cacheSet('itemt', ti, {f: out[ti]}, 600); });
+  }
+  return out;
+}
+// 2순위(문서 사진이 없을 때): 검색 — 음식은 설명이 음식인 문서만
+const FOOD_RE = /(dish|food|cuisine|soup|noodle|stew|pancake|dumpling|bread|cake|pastry|dessert|snack|confection|sweet|drink|beverage|\btea\b|coffee|beer|wine|liquor|fruit|vegetable|meat|sausage|cheese|sauce|\brice\b|seafood|fish|crab|roe|\bpie\b|pizza|sandwich|burger|candy|cookie|biscuit|waffle|cultivar|species|festival|museum)/i;
+async function searchImage(q, food){
+  const ck = (food ? 'f:' : 'i:') + q, hit = cacheGet('itemimg2', ck); if(hit) return hit;
   const d = await getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&generator=search&gsrlimit=6' +
-    '&prop=pageimages&piprop=name&pilicense=free&gsrsearch=' + encodeURIComponent(q), 9000);
+    '&prop=pageimages|description&piprop=name&pilicense=free&gsrsearch=' + encodeURIComponent(q), 9000);
   const list = Object.values((d.query || {}).pages || {}).sort((x, y) => x.index - y.index)
-    .filter(pg => pg.pageimage && /\.(jpe?g|webp)$/i.test(pg.pageimage) && !ITEM_BAD.test(pg.pageimage))
+    .filter(pg => pg.pageimage && /\.(jpe?g|webp)$/i.test(pg.pageimage) && !ITEM_BAD.test(pg.pageimage) && (!food || FOOD_RE.test(pg.description || '')))
     .map(pg => pg.pageimage.replace(/_/g, ' '));
-  cacheSet('itemimg', q, list, 400);
+  cacheSet('itemimg2', ck, list, 400);
   return list;
 }
-const itemQueries = (term, cityEn, kind) => {
-  const paren = (term.match(/\(([^)]+)\)/) || [])[1] || '';
-  const main = term.replace(/\([^)]*\)/g, '').split('·')[0].trim();
-  const c = titleCase(cityEn);
-  return kind === 'ind' ? [paren, main + ' ' + c, main].filter(Boolean) : [main, paren, main + ' ' + c].filter(Boolean);
-};
 const finding = {};
 async function findItemImages(city){
   if(finding[city.id]) return; finding[city.id] = true;
   const used = new Set(cityPhotos(city).map(p => p.file)), out = {ind: [], food: []};
-  const jobs = [];
-  ['ind', 'food'].forEach(k => (k === 'ind' ? city.industry_en : city.food_en || []).forEach((term, i) => jobs.push({k, i, term})));
-  // 순서대로 (앞 항목이 고른 사진은 뒤에서 다시 쓰지 않음), 단 검색은 미리 3개씩 동시에
-  const pre = jobs.map(j => itemQueries(j.term, city.en, j.k));
-  const tasks = pre.map(qs => () => Promise.all(qs.map(q => wikiImages(q).catch(() => []))));
-  const results = [];
-  for(let i = 0; i < tasks.length; i += 3) results.push(...await Promise.all(tasks.slice(i, i + 3).map(f => f())));
-  jobs.forEach((j, n) => {
-    const f = results[n].flat().find(x => !used.has(x)) || null;
-    if(f) used.add(f);
-    out[j.k][j.i] = f;
+  // 항목별 후보 문서: NEON_ITEM_TITLES(여러 후보) + 도시 데이터의 ind_wp/food_wp(대표 1개)
+  const base = (window.NEON_ITEM_TITLES || {})[city.id] || {}, map = {};
+  ['ind', 'food'].forEach(k => {
+    const one = (k === 'ind' ? city.ind_wp : city.food_wp) || [];
+    map[k] = ((k === 'ind' ? city.industry_en : city.food_en) || []).map((_, i) => [...new Set([...((base[k] || [])[i] || []), one[i]].filter(Boolean))]);
   });
-  finding[city.id] = false;
+  try{
+    const all = [...new Set(['ind', 'food'].flatMap(k => (map[k] || []).flat()))];
+    const imgs = all.length ? await titleImages(all).catch(() => ({})) : {};
+    for(const k of ['ind', 'food']){
+      const terms = (k === 'ind' ? city.industry_en : city.food_en) || [];
+      for(let i = 0; i < terms.length; i++){
+        const pre = (itemFiles[city.id] || {})[k];
+        if(pre && pre[i]){ out[k][i] = pre[i]; used.add(pre[i]); continue; }
+        let f = ((map[k] || [])[i] || []).map(ti => imgs[ti]).find(x => x && !used.has(x)) || null;
+        if(!f){   // 지정 문서에 사진이 없으면 검색 (음식은 도시 이름을 붙이지 않음 → 장소 사진 방지)
+          const main = terms[i].replace(/\([^)]*\)/g, '').split('·')[0].trim();
+          const paren = (terms[i].match(/\(([^)]+)\)/) || [])[1] || '';
+          const qs = k === 'food' ? [main, paren].filter(Boolean) : [paren, main].filter(Boolean);
+          for(const q of qs){ const l = await searchImage(q, k === 'food').catch(() => []); f = l.find(x => !used.has(x)); if(f) break; }
+        }
+        if(f) used.add(f);
+        out[k][i] = f || null;
+      }
+    }
+  } finally { finding[city.id] = false; }
   itemFiles[city.id] = out;
   if(gallery.city === city){
     ['ind', 'food'].forEach(k => gallery[k].forEach((x, i) => {
@@ -741,6 +784,15 @@ async function findItemImages(city){
     }));
   }
 }
+// 사진이 깨지면(서버 오류 등) 빈 사진 대신 아이콘으로 바꾸고, 크게 보기 목록에서도 뺌
+$('cityInfo').addEventListener('error', e => {
+  const img = e.target; if(!img || img.tagName !== 'IMG') return;
+  const card = img.closest('.gcard'); if(!card) return;
+  const k = card.dataset.k, i = +card.dataset.i;
+  if(gallery[k] && gallery[k][i]) gallery[k][i].file = null;
+  card.dataset.empty = '1';
+  img.outerHTML = `<span class="gph" aria-hidden="true">${GAL_EMOJI[k] || '📍'}</span>`;
+}, true);
 $('cityInfo').addEventListener('click', e => {
   const b = e.target.closest('.gcard'); if(!b || b.dataset.empty) return;
   openViewer(b.dataset.k, +b.dataset.i);

@@ -2,7 +2,7 @@
    - 앱 화면 파일은 미리 저장해 두고(오프라인에서도 열림)
    - 날씨 데이터는 서비스워커가 저장하지 않고, 앱이 지역별 마지막 값을 시각과 함께 보여줍니다.
    - 지도 타일(OpenFreeMap)은 브라우저 기본 캐시에 맡깁니다. */
-const VERSION = 'neon-sky-v19';
+const VERSION = 'neon-sky-v22';
 const PHOTO_MAX = 80;   // 사진 캐시가 끝없이 커지지 않게 (약 30~40MB 이내)
 // 처음 설치할 때는 앱 뼈대만 (지도 프로그램·다른 언어 사전은 처음 쓸 때 저장)
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'cities.js', 'i18n.js', 'lang/en.js', 'lang/ko.js', 'manifest.webmanifest', 'icons/icon-192.png'];
