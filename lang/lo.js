@@ -30,3 +30,4 @@ NEON_I18N['lo'].prevLandmark = "ສະຖານທີ່ສຳຄັນກ່ອ
 Object.assign(NEON_I18N['lo'], {next24:"ອາກາດ 24 ຊມ. ຂ້າງໜ້າ", humNext:"ຄວາມຊຸ່ມ 24 ຊມ. ຂ້າງໜ້າ", bestTime:"ສະອາດທີ່ສຸດ {t}", basedOn:"ອີງຕາມ {p}", lifeTitle:"ດັດຊະນີປະຈຳວັນ", outdoor:"ກິດຈະກຳນອກ", vent:"ລະບາຍອາກາດ", mask:"ໜ້າກາກ", sensitive:"ກຸ່ມສ່ຽງ", laundry:"ຕາກເຄື່ອງ", skin:"ຜິວ", mold:"ເຊື້ອລາ", sGood:"ດີ", sFair:"ປານກາງ", sBad:"ລະວັງ", maskNo:"ບໍ່ຈຳເປັນ", maskRec:"ແນະນຳ", maskMust:"ຕ້ອງໃສ່"});
 Object.assign(NEON_I18N['lo'], {setBg:"ຕັ້ງເປັນພື້ນຫຼັງ", bgSet:"ຕັ້ງເປັນພື້ນຫຼັງແລ້ວ", prevPhoto:"ຮູບກ່ອນ", nextPhoto:"ຮູບຕໍ່ໄປ"});
 Object.assign(NEON_I18N['lo'], {bgView:"ເບິ່ງພື້ນຫຼັງເຕັມຈໍ", bgBack:"↓ ກັບຄືນ", pullHint:"ດຶງລົງຢູ່ເທິງສຸດເພື່ອເບິ່ງຮູບເຕັມຈໍ"});
+Object.assign(NEON_I18N['lo'], {favs:"ລາຍການທີ່ມັກ", favAdd:"ເພີ່ມ {name} ໃສ່ລາຍການທີ່ມັກ", favDel:"ເອົາ {name} ອອກຈາກລາຍການທີ່ມັກ", favAdded:"★ ເພີ່ມໃສ່ລາຍການທີ່ມັກແລ້ວ", favRemoved:"ເອົາອອກແລ້ວ", favFull:"ເກັບໄດ້ສູງສຸດ 20 ບ່ອນ"});

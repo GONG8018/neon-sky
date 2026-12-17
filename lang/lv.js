@@ -33,3 +33,4 @@ NEON_I18N['lv'].prevLandmark = "Iepriekšējais apskates objekts";
 Object.assign(NEON_I18N['lv'], {next24:"Gaisa kvalitāte 24 h", humNext:"Mitrums 24 h", bestTime:"Tīrākais {t}", basedOn:"Pēc {p}", lifeTitle:"Ikdiena", outdoor:"Ārā", vent:"Vēdināšana", mask:"Maska", sensitive:"Jutīgās grupas", laundry:"Veļas žāvēšana", skin:"Āda", mold:"Pelējums", sGood:"Labi", sFair:"Vidēji", sBad:"Uzmanību", maskNo:"Nav vajadzīga", maskRec:"Ieteicama", maskMust:"Obligāti"});
 Object.assign(NEON_I18N['lv'], {setBg:"Iestatīt kā fonu", bgSet:"Iestatīts kā fons", prevPhoto:"Iepriekšējais foto", nextPhoto:"Nākamais foto"});
 Object.assign(NEON_I18N['lv'], {bgView:"Skatīt visu fonu", bgBack:"↓ Atpakaļ", pullHint:"Pašā augšā velciet uz leju, lai redzētu visu foto"});
+Object.assign(NEON_I18N['lv'], {favs:"Izlase", favAdd:"Pievienot {name} izlasei", favDel:"Noņemt {name} no izlases", favAdded:"★ Pievienots izlasei", favRemoved:"Noņemts no izlases", favFull:"Līdz 20 vietām izlasē"});

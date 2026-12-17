@@ -33,3 +33,4 @@ NEON_I18N['is'].prevLandmark = "Fyrra kennileiti";
 Object.assign(NEON_I18N['is'], {next24:"Loftgæði næstu 24 klst.", humNext:"Raki næstu 24 klst.", bestTime:"Hreinast kl. {t}", basedOn:"Samkvæmt {p}", lifeTitle:"Daglegt líf", outdoor:"Útivist", vent:"Loftun", mask:"Gríma", sensitive:"Viðkvæmir hópar", laundry:"Þurrka þvott", skin:"Húð", mold:"Mygla", sGood:"Gott", sFair:"Sæmilegt", sBad:"Varúð", maskNo:"Óþörf", maskRec:"Mælt með", maskMust:"Nauðsynleg"});
 Object.assign(NEON_I18N['is'], {setBg:"Nota sem bakgrunn", bgSet:"Sett sem bakgrunnur", prevPhoto:"Fyrri mynd", nextPhoto:"Næsta mynd"});
 Object.assign(NEON_I18N['is'], {bgView:"Sjá allan bakgrunn", bgBack:"↓ Til baka", pullHint:"Dragðu niður efst til að sjá alla myndina"});
+Object.assign(NEON_I18N['is'], {favs:"Uppáhald", favAdd:"Bæta {name} í uppáhald", favDel:"Fjarlægja {name} úr uppáhaldi", favAdded:"★ Bætt í uppáhald", favRemoved:"Fjarlægt úr uppáhaldi", favFull:"Mest 20 uppáhaldsstaðir"});

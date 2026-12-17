@@ -51,3 +51,4 @@ NEON_I18N['ko'].prevLandmark = "이전 랜드마크";
 Object.assign(NEON_I18N['ko'], {next24:"앞으로 24시간 미세먼지", humNext:"앞으로 24시간 습도", bestTime:"가장 깨끗한 시간 {t}", basedOn:"{p} 기준", lifeTitle:"생활 지수", outdoor:"야외 활동", vent:"창문 환기", mask:"마스크", sensitive:"민감군", laundry:"빨래 건조", skin:"피부", mold:"곰팡이", sGood:"좋음", sFair:"보통", sBad:"주의", maskNo:"필요 없음", maskRec:"권장", maskMust:"꼭 착용"});
 Object.assign(NEON_I18N['ko'], {setBg:"배경으로 설정", bgSet:"배경으로 설정했어요", prevPhoto:"이전 사진", nextPhoto:"다음 사진"});
 Object.assign(NEON_I18N['ko'], {bgView:"배경 전체 보기", bgBack:"↓ 돌아가기", pullHint:"맨 위에서 더 당기면 배경 사진 전체 보기"});
+Object.assign(NEON_I18N['ko'], {favs:"즐겨찾기", favAdd:"{name} 즐겨찾기에 추가", favDel:"{name} 즐겨찾기 해제", favAdded:"★ 즐겨찾기에 추가했어요", favRemoved:"즐겨찾기에서 뺐어요", favFull:"즐겨찾기는 최대 20곳까지예요"});

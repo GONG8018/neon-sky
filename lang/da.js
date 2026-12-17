@@ -33,3 +33,4 @@ NEON_I18N['da'].prevLandmark = "Forrige vartegn";
 Object.assign(NEON_I18N['da'], {next24:"Luftkvalitet, næste 24 t", humNext:"Luftfugtighed, næste 24 t", bestTime:"Renest kl. {t}", basedOn:"Ud fra {p}", lifeTitle:"Hverdag", outdoor:"Udendørs", vent:"Udluftning", mask:"Maske", sensitive:"Følsomme grupper", laundry:"Tørre tøj", skin:"Hud", mold:"Skimmel", sGood:"God", sFair:"Moderat", sBad:"Pas på", maskNo:"Ikke nødvendig", maskRec:"Anbefales", maskMust:"Brug den"});
 Object.assign(NEON_I18N['da'], {setBg:"Brug som baggrund", bgSet:"Sat som baggrund", prevPhoto:"Forrige foto", nextPhoto:"Næste foto"});
 Object.assign(NEON_I18N['da'], {bgView:"Se hele baggrunden", bgBack:"↓ Tilbage", pullHint:"Træk ned helt øverst for at se hele billedet"});
+Object.assign(NEON_I18N['da'], {favs:"Favoritter", favAdd:"Føj {name} til favoritter", favDel:"Fjern {name} fra favoritter", favAdded:"★ Føjet til favoritter", favRemoved:"Fjernet fra favoritter", favFull:"Højst 20 favoritter"});

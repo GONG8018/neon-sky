@@ -511,3 +511,54 @@ html.widget .bgopen,html.widget .pullhint{display:none!important}
 .bgopen .bgl{display:none}
 @media(min-width:900px){.bgopen .bgl{display:inline}}
 @media (pointer:coarse){.bgopen{min-width:44px;height:44px}}
+
+/* ───── 즐겨찾기 (★) ───── */
+:root{--fav:#FFD166;--fav-2:#FF9F43}
+.favbtn{display:inline-grid;place-items:center;width:40px;height:40px;margin:0 2px;vertical-align:middle;border-radius:50%;
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.06);color:rgba(255,255,255,.85);font-size:20px;line-height:1;cursor:pointer;
+  transition:background .25s,border-color .25s,color .25s,box-shadow .25s,transform .2s var(--ease-apple,ease)}
+.favbtn:hover{background:rgba(255,255,255,.12);transform:scale(1.06)}
+.favbtn:active{transform:scale(.92)}
+.favbtn.on{color:#1a1200;background:linear-gradient(135deg,var(--fav),var(--fav-2));border-color:transparent;
+  box-shadow:0 0 0 1px rgba(255,209,102,.4),0 0 18px rgba(255,190,80,.55),0 0 42px rgba(255,159,67,.25)}
+.favbtn:focus-visible,.hfav:focus-visible,.fgo:focus-visible,.fdel:focus-visible{outline:3px solid var(--fav);outline-offset:2px}
+
+/* 메인 칩: 즐겨찾기 */
+.chip.fav{border-color:rgba(255,209,102,.55);background:linear-gradient(135deg,rgba(255,209,102,.16),rgba(255,159,67,.08));color:#fff3d6}
+.chip.fav .cstar{color:var(--fav);margin-inline-end:6px;text-shadow:0 0 8px rgba(255,209,102,.8)}
+.chip.fav.on{background:linear-gradient(135deg,var(--fav),var(--fav-2));color:#1a1200;border-color:transparent;box-shadow:0 0 16px rgba(255,190,80,.45)}
+.chip.fav.on .cstar{color:#1a1200;text-shadow:none}
+
+/* 지역 변경 창: 즐겨찾기 카드 */
+.history .fhead{color:#ffe7a8;font-weight:700}
+.history .fhead .fico{color:var(--fav);margin-inline-end:6px;text-shadow:0 0 10px rgba(255,209,102,.9)}
+.history .fnum{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.history ul.favgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:2px 2px 10px;margin-bottom:6px;border-bottom:1px solid var(--edge)}
+.history .fcard{position:relative;display:block;border-radius:14px;overflow:hidden;
+  background:linear-gradient(145deg,rgba(255,209,102,.14),rgba(255,159,67,.05) 60%,rgba(255,255,255,.02));
+  border:1px solid rgba(255,209,102,.32);transition:border-color .25s,box-shadow .25s,transform .25s var(--ease-apple,ease)}
+.history .fcard:hover{background:linear-gradient(145deg,rgba(255,209,102,.22),rgba(255,159,67,.08) 60%,rgba(255,255,255,.03));
+  border-color:rgba(255,209,102,.6);box-shadow:0 0 18px rgba(255,190,80,.22);transform:translateY(-1px)}
+.history .fcard.cur{border-color:var(--fav);box-shadow:0 0 0 1px var(--fav) inset,0 0 20px rgba(255,190,80,.3)}
+.history .fgo{display:flex;align-items:center;gap:10px;width:100%;min-height:58px;padding:10px 40px 10px 12px;background:none;border:0;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.history .fstar{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;font-size:15px;color:#1a1200;
+  background:linear-gradient(135deg,var(--fav),var(--fav-2));box-shadow:0 0 12px rgba(255,190,80,.55)}
+.history .ftxt{min-width:0;display:flex;flex-direction:column;line-height:1.25}
+.history .ftxt b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.history .ftxt small{font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;unicode-bidi:isolate}
+.history .fdel{position:absolute;top:50%;inset-inline-end:4px;translate:0 -50%;width:34px;height:34px;border-radius:50%;border:0;background:none;
+  color:var(--faint);cursor:pointer;font-size:13px;transition:background .2s,color .2s}
+.history .fdel:hover,.history .fdel:focus-visible{background:rgba(255,255,255,.12);color:var(--ink)}
+
+/* 최근 검색 줄의 별 */
+.history .hfav{flex:none;width:40px;height:40px;border-radius:50%;border:0;background:none;color:var(--faint);cursor:pointer;font-size:19px;line-height:1;
+  transition:color .2s,background .2s,text-shadow .2s,transform .2s var(--ease-apple,ease)}
+.history .hfav:hover{background:rgba(255,209,102,.12);color:var(--fav)}
+.history .hfav.on{color:var(--fav);text-shadow:0 0 10px rgba(255,209,102,.85)}
+
+/* 추가할 때 별이 톡 */
+@keyframes favpop{0%{transform:scale(1)}35%{transform:scale(1.38) rotate(-12deg)}65%{transform:scale(.92) rotate(4deg)}100%{transform:scale(1)}}
+@keyframes favring{0%{box-shadow:0 0 0 0 rgba(255,209,102,.7)}100%{box-shadow:0 0 0 14px rgba(255,209,102,0)}}
+.pop{animation:favpop .5s var(--ease-apple,ease),favring .6s ease-out}
+@media (prefers-reduced-motion:reduce){.pop{animation:none}.favbtn,.history .fcard{transition:none}}
+@media (forced-colors:active){.favbtn.on,.history .fstar{forced-color-adjust:none;background:Highlight;color:HighlightText}}

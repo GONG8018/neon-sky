@@ -51,3 +51,4 @@ NEON_I18N['zh-TW'].prevLandmark = "上一個地標";
 Object.assign(NEON_I18N['zh-TW'], {next24:"未來24小時空氣品質", humNext:"未來24小時濕度", bestTime:"最潔淨時段 {t}", basedOn:"以{p}為準", lifeTitle:"生活指數", outdoor:"戶外活動", vent:"開窗通風", mask:"口罩", sensitive:"敏感族群", laundry:"晾曬衣物", skin:"皮膚", mold:"黴菌", sGood:"良好", sFair:"普通", sBad:"注意", maskNo:"不需要", maskRec:"建議", maskMust:"務必配戴"});
 Object.assign(NEON_I18N['zh-TW'], {setBg:"設為背景", bgSet:"已設為背景", prevPhoto:"上一張", nextPhoto:"下一張"});
 Object.assign(NEON_I18N['zh-TW'], {bgView:"全螢幕查看背景", bgBack:"↓ 返回", pullHint:"在頂部繼續下拉可全螢幕查看背景照片"});
+Object.assign(NEON_I18N['zh-TW'], {favs:"收藏", favAdd:"將{name}加入收藏", favDel:"從收藏中移除{name}", favAdded:"★ 已加入收藏", favRemoved:"已從收藏中移除", favFull:"最多可收藏20個地點"});

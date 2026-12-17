@@ -51,3 +51,4 @@ NEON_I18N['en'].prevLandmark = "Previous landmark";
 Object.assign(NEON_I18N['en'], {next24:"Air quality, next 24 h", humNext:"Humidity, next 24 h", bestTime:"Cleanest at {t}", basedOn:"Based on {p}", lifeTitle:"Daily life", outdoor:"Outdoors", vent:"Ventilation", mask:"Mask", sensitive:"Sensitive groups", laundry:"Laundry drying", skin:"Skin", mold:"Mould", sGood:"Good", sFair:"Fair", sBad:"Caution", maskNo:"Not needed", maskRec:"Advised", maskMust:"Wear one"});
 Object.assign(NEON_I18N['en'], {setBg:"Set as background", bgSet:"Set as background", prevPhoto:"Previous photo", nextPhoto:"Next photo"});
 Object.assign(NEON_I18N['en'], {bgView:"View background", bgBack:"↓ Back", pullHint:"Pull down at the top to see the full photo"});
+Object.assign(NEON_I18N['en'], {favs:"Favorites", favAdd:"Add {name} to favorites", favDel:"Remove {name} from favorites", favAdded:"★ Added to favorites", favRemoved:"Removed from favorites", favFull:"You can keep up to 20 favorites"});

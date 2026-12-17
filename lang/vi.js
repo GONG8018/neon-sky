@@ -51,3 +51,4 @@ NEON_I18N['vi'].prevLandmark = "Địa danh trước";
 Object.assign(NEON_I18N['vi'], {next24:"Không khí 24 giờ tới", humNext:"Độ ẩm 24 giờ tới", bestTime:"Sạch nhất lúc {t}", basedOn:"Theo {p}", lifeTitle:"Chỉ số sinh hoạt", outdoor:"Ngoài trời", vent:"Thông gió", mask:"Khẩu trang", sensitive:"Nhóm nhạy cảm", laundry:"Phơi đồ", skin:"Da", mold:"Nấm mốc", sGood:"Tốt", sFair:"Vừa", sBad:"Cẩn thận", maskNo:"Không cần", maskRec:"Nên đeo", maskMust:"Bắt buộc"});
 Object.assign(NEON_I18N['vi'], {setBg:"Đặt làm hình nền", bgSet:"Đã đặt làm hình nền", prevPhoto:"Ảnh trước", nextPhoto:"Ảnh tiếp"});
 Object.assign(NEON_I18N['vi'], {bgView:"Xem toàn bộ hình nền", bgBack:"↓ Quay lại", pullHint:"Kéo xuống ở đầu trang để xem toàn bộ ảnh nền"});
+Object.assign(NEON_I18N['vi'], {favs:"Yêu thích", favAdd:"Thêm {name} vào yêu thích", favDel:"Bỏ {name} khỏi yêu thích", favAdded:"★ Đã thêm vào yêu thích", favRemoved:"Đã bỏ khỏi yêu thích", favFull:"Tối đa 20 địa điểm yêu thích"});

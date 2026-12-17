@@ -51,3 +51,4 @@ NEON_I18N['ja'].prevLandmark = "前のランドマーク";
 Object.assign(NEON_I18N['ja'], {next24:"今後24時間の大気質", humNext:"今後24時間の湿度", bestTime:"最もきれいな時間 {t}", basedOn:"{p}基準", lifeTitle:"生活指数", outdoor:"屋外活動", vent:"換気", mask:"マスク", sensitive:"敏感な方", laundry:"洗濯物の乾き", skin:"肌", mold:"カビ", sGood:"良好", sFair:"普通", sBad:"注意", maskNo:"不要", maskRec:"推奨", maskMust:"必ず着用"});
 Object.assign(NEON_I18N['ja'], {setBg:"背景に設定", bgSet:"背景に設定しました", prevPhoto:"前の写真", nextPhoto:"次の写真"});
 Object.assign(NEON_I18N['ja'], {bgView:"背景を全画面で見る", bgBack:"↓ 戻る", pullHint:"一番上でさらに引くと背景写真を全画面表示"});
+Object.assign(NEON_I18N['ja'], {favs:"お気に入り", favAdd:"{name}をお気に入りに追加", favDel:"{name}をお気に入りから削除", favAdded:"★ お気に入りに追加しました", favRemoved:"お気に入りから削除しました", favFull:"お気に入りは最大20件までです"});

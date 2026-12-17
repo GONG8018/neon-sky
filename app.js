@@ -1263,10 +1263,13 @@ $('hPrev').onclick = () => $('hscroll').scrollBy({left: -CELL * 4, behavior: 'sm
 $('hNext').onclick = () => $('hscroll').scrollBy({left: CELL * 4, behavior: 'smooth'});
 
 function renderChips(){
-  const list = places.some(p => samePlace(p, current)) ? places : [current, ...places];
-  $('chips').innerHTML = list.map((p, i) => `<button class="chip${samePlace(p, current) ? ' on' : ''}" data-i="${i}">${esc(p.name)}</button>`).join('');
-  $('chips').onclick = e => { const b = e.target.closest('.chip'); if(b) choose(list[+b.dataset.i], false); };
+  // 즐겨찾기(★)를 맨 앞에, 그다음 저장된 지역
+  const rest = (places.some(p => samePlace(p, current)) || favIdx(current) >= 0 ? places : [current, ...places]).filter(p => favIdx(p) < 0);
+  const list = [...favs.map(f => ({...f, fav: true})), ...rest];
+  $('chips').innerHTML = list.map((p, i) => `<button class="chip${p.fav ? ' fav' : ''}${samePlace(p, current) || (p.fav && km(p, current) < 1) ? ' on' : ''}" data-i="${i}">${p.fav ? '<span class="cstar" aria-hidden="true">★</span>' : ''}${esc(p.name)}</button>`).join('');
+  $('chips').onclick = e => { const b = e.target.closest('.chip'); if(b){ const p = list[+b.dataset.i]; choose({name: p.name, lat: p.lat, lon: p.lon}, false); } };
   $('chips').hidden = list.length < 2;
+  renderFavBtn();
 }
 
 /* ───────── 6. 지도 (OpenFreeMap + MapLibre, 키·주소 확인 없이 동작) ───────── */
@@ -1459,6 +1462,37 @@ $('results').addEventListener('click', e => {
   toast(t('loadingPlace', {name: r.name}));
 });
 
+/* 즐겨찾기: ★ 로 고정한 지역 (이 기기에만 저장, 최대 20곳, 검색 기록을 지워도 남음) */
+const FAV_MAX = 20;
+let favs = (() => { const f = store.get('favs', []); return Array.isArray(f) ? f.filter(x => x && isFinite(x.lat) && isFinite(x.lon) && x.name).slice(0, FAV_MAX) : []; })();
+function favIdx(p){ return p && isFinite(p.lat) ? favs.findIndex(f => km(f, p) < 1) : -1; }
+function toggleFav(p, btn){
+  if(!p || !isFinite(p.lat)) return;
+  const i = favIdx(p);
+  if(i >= 0){ favs.splice(i, 1); toast(t('favRemoved')); }
+  else if(favs.length >= FAV_MAX){ toast(t('favFull')); return; }
+  else { favs.unshift({name: String(p.name).slice(0, 40), sub: String(p.sub || '').slice(0, 80), lat: round4(+p.lat), lon: round4(+p.lon)}); toast(t('favAdded')); }
+  store.set('favs', favs);
+  renderChips(); renderHistory();
+  if(i < 0){   // 새로 추가할 때 별이 톡 튀는 효과
+    const sel = btn && btn.id ? '#' + btn.id : null;
+    const el = sel ? document.querySelector(sel) : document.querySelector('#history .fcard .fgo');
+    const star = el && (el.querySelector('.fstar') || el);
+    if(star && !matchMedia('(prefers-reduced-motion: reduce)').matches){ star.classList.remove('pop'); void star.offsetWidth; star.classList.add('pop'); }
+  }
+}
+function renderFavBtn(){
+  const b = $('favBtn'); if(!b) return;
+  const ok = current && isFinite(current.lat);
+  b.hidden = !ok; if(!ok) return;
+  const on = favIdx(current) >= 0, name = current.name || '';
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.textContent = on ? '★' : '☆';
+  const lbl = t(on ? 'favDel' : 'favAdd', {name}); b.setAttribute('aria-label', lbl); b.title = lbl;
+}
+$('favBtn').addEventListener('click', e => toggleFav({...current, sub: $('country').textContent.trim()}, e.currentTarget));
+
 /* 검색 기록: 검색해서 고른 도시·지역·나라 (이 기기에만 저장, 최대 15개) */
 const HIST_MAX = 15;
 let searchHist = (() => { const h = store.get('history', []); return Array.isArray(h) ? h.filter(x => x && isFinite(x.lat) && isFinite(x.lon) && x.name) : []; })();
@@ -1469,17 +1503,41 @@ function addHistory(r){
 }
 function renderHistory(){
   const box = $('history');
-  const show = searchHist.length && !$('q').value.trim() && !$('results').children.length;
+  const show = (searchHist.length || favs.length) && !$('q').value.trim() && !$('results').children.length;
   box.hidden = !show;
   if(!show){ box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="hhead"><span>${esc(t('recent'))}</span><button type="button" class="linkbtn" id="histClear">${esc(t('clearAll'))}</button></div>` +
-    '<ul>' + searchHist.map((h, i) => `<li><button type="button" class="hgo" data-i="${i}"><span aria-hidden="true">🕘</span> ${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</button>` +
-      `<button type="button" class="hdel" data-hdel="${i}" aria-label="${esc(t('delHist', {name: h.name}))}" title="${esc(t('delHist', {name: h.name}))}">✕</button></li>`).join('') + '</ul>';
+  let html = '';
+  if(favs.length){
+    html += `<div class="hhead fhead"><span><span class="fico" aria-hidden="true">★</span>${esc(t('favs'))}</span><small class="fnum">${favs.length}/${FAV_MAX}</small></div>` +
+      '<ul class="favgrid">' + favs.map((f, i) => `<li class="fcard${km(f, current || {lat: 999, lon: 999}) < 1 ? ' cur' : ''}"><button type="button" class="fgo" data-f="${i}"><span class="fstar" aria-hidden="true">★</span><span class="ftxt"><b>${esc(f.name)}</b><small>${esc(f.sub || (f.lat.toFixed(2) + ', ' + f.lon.toFixed(2)))}</small></span></button>` +
+        `<button type="button" class="fdel" data-fdel="${i}" aria-label="${esc(t('favDel', {name: f.name}))}" title="${esc(t('favDel', {name: f.name}))}">✕</button></li>`).join('') + '</ul>';
+  }
+  if(searchHist.length){
+    html += `<div class="hhead"><span>${esc(t('recent'))}</span><button type="button" class="linkbtn" id="histClear">${esc(t('clearAll'))}</button></div>` +
+      '<ul>' + searchHist.map((h, i) => { const on = favIdx(h) >= 0, lbl = esc(t(on ? 'favDel' : 'favAdd', {name: h.name}));
+        return `<li><button type="button" class="hgo" data-i="${i}"><span aria-hidden="true">🕘</span> ${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</button>` +
+        `<button type="button" class="hfav${on ? ' on' : ''}" data-hfav="${i}" aria-pressed="${on}" aria-label="${lbl}" title="${lbl}">${on ? '★' : '☆'}</button>` +
+        `<button type="button" class="hdel" data-hdel="${i}" aria-label="${esc(t('delHist', {name: h.name}))}" title="${esc(t('delHist', {name: h.name}))}">✕</button></li>`; }).join('') + '</ul>';
+  }
+  box.innerHTML = html;
 }
 $('history').addEventListener('click', e => {
   const b = e.target.closest('button'); if(!b) return;
   if(b.id === 'histClear'){ searchHist = []; store.set('history', searchHist); renderHistory(); toast(t('histCleared')); return; }
   if(b.dataset.hdel !== undefined){ searchHist.splice(+b.dataset.hdel, 1); store.set('history', searchHist); renderHistory(); $('q').focus({preventScroll: true}); return; }
+  if(b.dataset.hfav !== undefined){
+    const i = +b.dataset.hfav, h = searchHist[i]; if(!h) return;
+    toggleFav(h);
+    const nb = $('history').querySelector(`[data-hfav="${i}"]`); if(nb){ nb.focus({preventScroll: true}); if(nb.classList.contains('on')) { nb.classList.add('pop'); } }
+    return;
+  }
+  if(b.dataset.fdel !== undefined){ const f = favs[+b.dataset.fdel]; if(f) toggleFav(f); return; }
+  if(b.dataset.f !== undefined){
+    const f = favs[+b.dataset.f]; if(!f) return;
+    choose({name: f.name, lat: f.lat, lon: f.lon}, false);
+    toast(t('loadingPlace', {name: f.name}));
+    return;
+  }
   const h = searchHist[+b.dataset.i]; if(!h) return;
   addHistory(h);   // 다시 고른 기록은 맨 위로
   choose({name: h.name, lat: h.lat, lon: h.lon}, true);

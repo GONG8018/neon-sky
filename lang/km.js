@@ -30,3 +30,4 @@ NEON_I18N['km'].prevLandmark = "កន្លែងសម្គាល់មុន
 Object.assign(NEON_I18N['km'], {next24:"គុណភាពខ្យល់ ២៤ម៉ោងខាងមុខ", humNext:"សំណើម ២៤ម៉ោងខាងមុខ", bestTime:"ស្អាតបំផុតនៅ {t}", basedOn:"ផ្អែកលើ {p}", lifeTitle:"សន្ទស្សន៍ប្រចាំថ្ងៃ", outdoor:"ក្រៅផ្ទះ", vent:"ខ្យល់ចេញចូល", mask:"ម៉ាស", sensitive:"អ្នកងាយរងគ្រោះ", laundry:"សម្ងួតខោអាវ", skin:"ស្បែក", mold:"ផ្សិត", sGood:"ល្អ", sFair:"មធ្យម", sBad:"ប្រយ័ត្ន", maskNo:"មិនចាំបាច់", maskRec:"គួរពាក់", maskMust:"ត្រូវពាក់"});
 Object.assign(NEON_I18N['km'], {setBg:"ដាក់ជាផ្ទៃខាងក្រោយ", bgSet:"បានដាក់ជាផ្ទៃខាងក្រោយ", prevPhoto:"រូបមុន", nextPhoto:"រូបបន្ទាប់"});
 Object.assign(NEON_I18N['km'], {bgView:"មើលផ្ទៃខាងក្រោយពេញ", bgBack:"↓ ត្រឡប់", pullHint:"ទាញចុះនៅខាងលើបំផុត ដើម្បីមើលរូបពេញ"});
+Object.assign(NEON_I18N['km'], {favs:"ចំណូលចិត្ត", favAdd:"បន្ថែម {name} ទៅចំណូលចិត្ត", favDel:"ដក {name} ចេញពីចំណូលចិត្ត", favAdded:"★ បានបន្ថែមទៅចំណូលចិត្ត", favRemoved:"បានដកចេញពីចំណូលចិត្ត", favFull:"ចំណូលចិត្តបានច្រើនបំផុត ២០"});

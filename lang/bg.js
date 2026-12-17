@@ -33,3 +33,4 @@ NEON_I18N['bg'].prevLandmark = "Предишна забележителност"
 Object.assign(NEON_I18N['bg'], {next24:"Качество на въздуха, 24 ч", humNext:"Влажност, 24 ч", bestTime:"Най-чисто в {t}", basedOn:"По {p}", lifeTitle:"Ежедневие", outdoor:"Навън", vent:"Проветряване", mask:"Маска", sensitive:"Чувствителни групи", laundry:"Сушене на пране", skin:"Кожа", mold:"Мухъл", sGood:"Добре", sFair:"Умерено", sBad:"Внимание", maskNo:"Не е нужна", maskRec:"Препоръчва се", maskMust:"Задължително"});
 Object.assign(NEON_I18N['bg'], {setBg:"Задай за фон", bgSet:"Зададено за фон", prevPhoto:"Предишна снимка", nextPhoto:"Следваща снимка"});
 Object.assign(NEON_I18N['bg'], {bgView:"Целият фон", bgBack:"↓ Назад", pullHint:"Дръпнете надолу най-горе, за да видите цялата снимка"});
+Object.assign(NEON_I18N['bg'], {favs:"Любими", favAdd:"Добави {name} в любими", favDel:"Премахни {name} от любими", favAdded:"★ Добавено в любими", favRemoved:"Премахнато от любими", favFull:"До 20 любими места"});

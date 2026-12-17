@@ -44,3 +44,4 @@ NEON_I18N['he'].prevLandmark = "אתר הציון הקודם";
 Object.assign(NEON_I18N['he'], {next24:"איכות אוויר ב־24 השעות הקרובות", humNext:"לחות ב־24 השעות הקרובות", bestTime:"הכי נקי ב־{t}", basedOn:"לפי {p}", lifeTitle:"מדדים יומיים", outdoor:"פעילות בחוץ", vent:"אוורור", mask:"מסכה", sensitive:"אוכלוסיות רגישות", laundry:"ייבוש כביסה", skin:"עור", mold:"עובש", sGood:"טוב", sFair:"סביר", sBad:"זהירות", maskNo:"לא נדרש", maskRec:"מומלץ", maskMust:"חובה"});
 Object.assign(NEON_I18N['he'], {setBg:"הגדר כרקע", bgSet:"הוגדר כרקע", prevPhoto:"התמונה הקודמת", nextPhoto:"התמונה הבאה"});
 Object.assign(NEON_I18N['he'], {bgView:"הצג רקע במסך מלא", bgBack:"↓ חזרה", pullHint:"משכו למטה בראש הדף כדי לראות את התמונה המלאה"});
+Object.assign(NEON_I18N['he'], {favs:"מועדפים", favAdd:"הוסף את {name} למועדפים", favDel:"הסר את {name} מהמועדפים", favAdded:"★ נוסף למועדפים", favRemoved:"הוסר מהמועדפים", favFull:"אפשר לשמור עד 20 מועדפים"});

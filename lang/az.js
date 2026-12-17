@@ -33,3 +33,4 @@ NEON_I18N['az'].prevLandmark = "Əvvəlki görməli yer";
 Object.assign(NEON_I18N['az'], {next24:"Hava keyfiyyəti, 24 saat", humNext:"Rütubət, 24 saat", bestTime:"Ən təmiz vaxt {t}", basedOn:"{p} əsasında", lifeTitle:"Gündəlik həyat", outdoor:"Açıq havada", vent:"Havalandırma", mask:"Maska", sensitive:"Həssas qruplar", laundry:"Paltar qurutma", skin:"Dəri", mold:"Kif", sGood:"Yaxşı", sFair:"Orta", sBad:"Diqqət", maskNo:"Lazım deyil", maskRec:"Tövsiyə olunur", maskMust:"Mütləq"});
 Object.assign(NEON_I18N['az'], {setBg:"Fon et", bgSet:"Fon edildi", prevPhoto:"Əvvəlki şəkil", nextPhoto:"Növbəti şəkil"});
 Object.assign(NEON_I18N['az'], {bgView:"Fonu tam gör", bgBack:"↓ Geri", pullHint:"Ən yuxarıda aşağı çəkin, şəkli tam görün"});
+Object.assign(NEON_I18N['az'], {favs:"Seçilmişlər", favAdd:"{name} seçilmişlərə əlavə et", favDel:"{name} seçilmişlərdən çıxar", favAdded:"★ Seçilmişlərə əlavə edildi", favRemoved:"Seçilmişlərdən çıxarıldı", favFull:"Ən çox 20 seçilmiş"});

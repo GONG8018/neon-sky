@@ -33,3 +33,4 @@ NEON_I18N['ka'].prevLandmark = "წინა ღირსშესანიშ�
 Object.assign(NEON_I18N['ka'], {next24:"ჰაერის ხარისხი 24 სთ", humNext:"ტენიანობა 24 სთ", bestTime:"ყველაზე სუფთა {t}", basedOn:"{p}-ის მიხედვით", lifeTitle:"ყოველდღიური", outdoor:"გარეთ", vent:"განიავება", mask:"ნიღაბი", sensitive:"მგრძნობიარე ჯგუფები", laundry:"სარეცხის შრობა", skin:"კანი", mold:"ობი", sGood:"კარგი", sFair:"საშუალო", sBad:"ყურადღება", maskNo:"არ არის საჭირო", maskRec:"რეკომენდებული", maskMust:"აუცილებელი"});
 Object.assign(NEON_I18N['ka'], {setBg:"ფონად დაყენება", bgSet:"ფონად დაყენდა", prevPhoto:"წინა ფოტო", nextPhoto:"შემდეგი ფოტო"});
 Object.assign(NEON_I18N['ka'], {bgView:"ფონის სრულად ნახვა", bgBack:"↓ უკან", pullHint:"ზემოთ ქვემოთ ჩამოწიეთ ფოტოს სრულად სანახავად"});
+Object.assign(NEON_I18N['ka'], {favs:"რჩეულები", favAdd:"{name}-ის რჩეულებში დამატება", favDel:"{name}-ის რჩეულებიდან წაშლა", favAdded:"★ დაემატა რჩეულებში", favRemoved:"წაიშალა რჩეულებიდან", favFull:"მაქსიმუმ 20 რჩეული"});
