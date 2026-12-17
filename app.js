@@ -295,8 +295,40 @@ async function setBackground(file){
   tryLoad(m.src, /\/(3840|1920)px-/.test(m.src) ? m.src.replace(/\/(3840|1920)px-/, '/1280px-') : null);  // 큰 사진이 실패하면 작은 사진으로
 }
 
+// 낮·밤 판단: 그 지역의 해 높이를 계산 (날씨 서버 응답을 기다리지 않음). 해가 지평선 아래 6° 보다 높으면 낮으로 봄
+function sunElevation(lat, lon, date = new Date()){
+  const rad = Math.PI / 180, d = date.getTime() / 86400000 - 10957.5;           // 2000-01-01 12:00 UTC 기준 일수
+  const g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad, e = (23.439 - 0.00000036 * d) * rad;
+  const dec = Math.asin(Math.sin(e) * Math.sin(L)), ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+  const ha = ((gmst * 15 + lon) * rad - ra);
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(ha)) / rad;
+}
+const isDaylight = (lat, lon) => sunElevation(lat, lon) > -6;
+/* 시간대별 배경: 그 지역의 해 높이 + 태양시로 새벽·아침·낮·오후·저녁·밤을 정하고 그 시간대 사진을 먼저 보여 줌
+   사진 시간대(t): n=밤(야경) · e=노을·블루아워 · d=낮  — 추천 도시는 cities.js 에 사진을 직접 보고 표시해 둠 */
+const NIGHT_RE = /(night|nacht|nachts|noche|nocturn|nuit|notte|notturn|ночь|ночн|야경|밤|夜景|夜|neon|illuminat|firework|vivid sydney|yoru)/i;
+const DUSK_RE = /(sunset|sunrise|dusk|dawn|twilight|blue hour|golden hour|evening|abends|tramonto|coucher|crepuscul|atardecer|закат|노을|일몰|일출|夕)/i;
+function photoTod(p){
+  if(p.t) return p.t;
+  if(p.n) return 'n';
+  const s = p.file + ' ' + (p.name || '');
+  return NIGHT_RE.test(s) ? 'n' : DUSK_RE.test(s) ? 'e' : 'd';
+}
+// 그 지역의 지금 시간대 (date 를 주면 그 시각 기준)
+function dayPart(lat, lon, date = new Date()){
+  const el = sunElevation(lat, lon, date);
+  const solar = ((date.getUTCHours() + date.getUTCMinutes() / 60 + lon / 15) % 24 + 24) % 24;   // 태양시 (정오 = 해가 가장 높을 때)
+  if(el < -6) return {part: 'night', slot: 'n', el};
+  if(el < 6) return {part: solar < 12 ? 'dawn' : 'evening', slot: 'e', el};
+  return {part: solar < 10 ? 'morning' : solar < 14.5 ? 'noon' : 'afternoon', slot: 'd', el};
+}
+// 시간대가 같은 사진 → 가까운 시간대 → 나머지 순서 (밤엔 야경 → 노을 → 낮, 저녁엔 노을 → 야경 → 낮, 낮엔 낮 → 노을 → 야경)
+const TOD_ORDER = {n: ['n', 'e', 'd'], e: ['e', 'n', 'd'], d: ['d', 'e', 'n']};
+let todNow = null, todManualAt = 0;
 // 배경 랜드마크 넘기기 (도시 사진 + 부족하면 주변 명소 사진으로 10장까지)
-const PHOTO_TARGET = 10;
+const PHOTO_TARGET = 12;   // 도시 사진(최대 12장: 낮·노을·밤)이 모두 들어가게
 // 고화질 기준: 긴 변 2400px 이상 + 짧은 변 1300px 이상 (큰 화면에서도 또렷)
 const hiRes = m => !!(m && m.w && Math.max(m.w, m.h) >= 2400 && Math.min(m.w, m.h) >= 1300);
 const goodRes = m => !!(m && m.w && Math.max(m.w, m.h) >= 2000);
@@ -309,7 +341,8 @@ function updateNav(){
 function setPhotos(list){
   photoGen++; sightPool = []; hqPool = []; pinnedPhotos = [];
   basePhotos = list.filter(p => p && p.file);
-  curPhotos = basePhotos.slice();
+  curPhotos = todSort(basePhotos);
+  renderTod();
   photoIdx = 0; updateNav();
   clearInterval(photoTimer);
   if(curPhotos.length){ $('landmark').textContent = photoName(curPhotos[0]); refinePhotos(); }   // 크기 확인 후 첫 사진 표시
@@ -389,14 +422,17 @@ async function refinePhotos(){
   if(!pick.length){ start(); return; }
   // 화면 순서: 도시 사진은 원래 순서대로 → 공용 고화질 → 주변 명소
   const rank = p => pinnedPhotos.includes(p) ? -1 : basePhotos.includes(p) ? basePhotos.indexOf(p) : p.hq ? 1000 + hqPool.indexOf(p) : 2000 + sightPool.indexOf(p);
-  const keep = pick.sort((x, y) => rank(x) - rank(y));
+  const sorted = pick.sort((x, y) => rank(x) - rank(y));
+  const keep = todSort(sorted);
   const shown = shownGen === gen ? curPhotos[photoIdx] : null;
   const same = keep.length === curPhotos.length && keep.every((p, i) => p === curPhotos[i]);
   if(!same){
     curPhotos = keep;
     if(shown){
       const at = keep.findIndex(p => p.file === shown.file);
-      if(at >= 0){ photoIdx = at; updateNav(); } else showPhoto(0);
+      // 지금 시간대에 더 맞는 사진이 새로 들어왔으면 그 사진으로 (손으로 고른 직후는 제외)
+      const better = todNow && photoTod(shown) !== todNow.slot && keep[0] && photoTod(keep[0]) === todNow.slot && !pinnedPhotos.includes(shown) && Date.now() - todManualAt > 3 * 60000;
+      if(at >= 0 && !better){ photoIdx = at; updateNav(); } else showPhoto(0);
       restartRotation();
     } else photoIdx = 0;
     if(!isKo()) localizeSightNames();
@@ -418,17 +454,72 @@ function showPhoto(i){
     });
   }, 2500);
 }
+// 지금 시간대에 맞게 사진 순서 정하기 (고정한 사진은 맨 앞 유지)
+function todSort(list){
+  const tn = current && isFinite(current.lat) ? dayPart(current.lat, current.lon) : {slot: 'd', part: 'noon'};
+  todNow = tn;
+  const order = TOD_ORDER[tn.slot];
+  const pin = list.filter(p => pinnedPhotos.includes(p)), rest = list.filter(p => !pinnedPhotos.includes(p));
+  return [...pin, ...order.flatMap(sl => rest.filter(p => photoTod(p) === sl))];
+}
+// 자동으로 넘길 범위: 지금 시간대 사진 (2장 미만이면 가까운 시간대까지)
+function rotationSet(){
+  if(!todNow || curPhotos.length < 2) return curPhotos.length;
+  const order = TOD_ORDER[todNow.slot];
+  let n = curPhotos.filter(p => pinnedPhotos.includes(p) || photoTod(p) === order[0]).length;
+  if(n < 2) n = curPhotos.filter(p => pinnedPhotos.includes(p) || photoTod(p) !== order[2]).length;
+  return Math.max(2, Math.min(n, curPhotos.length));
+}
 function restartRotation(){
   clearInterval(photoTimer);
   if(curPhotos.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-    photoTimer = setInterval(() => { if(document.visibilityState === 'visible') showPhoto(photoIdx + 1); }, 20000);
+    photoTimer = setInterval(() => {
+      if(document.visibilityState !== 'visible') return;
+      const n = rotationSet();
+      showPhoto(photoIdx + 1 < n ? photoIdx + 1 : 0);
+    }, 20000);
 }
-const stepPhoto = d => { if(curPhotos.length < 2) return; showPhoto(photoIdx + d); restartRotation(); };
+const stepPhoto = d => { if(curPhotos.length < 2) return; todManualAt = Date.now(); showPhoto(photoIdx + d); restartRotation(); };
+// 시간대 표시 (예: 🌇 저녁 · 현지 18:42) + 1분마다 확인해서 시간대가 바뀌면 그 시간대 사진으로 부드럽게 전환
+const TOD_ICON = {dawn: '🌅', morning: '🌤️', noon: '☀️', afternoon: '🌤️', evening: '🌇', night: '🌙'};
+const TOD_KEY = {dawn: 'todDawn', morning: 'todMorning', noon: 'todNoon', afternoon: 'todAfternoon', evening: 'todEvening', night: 'todNight'};
+let tzOffset = null;   // 날씨 서버가 알려 준 그 지역 시차(초)
+function localClock(){
+  if(tzOffset == null) return '';
+  const d = new Date(Date.now() + tzOffset * 1000);
+  return fmtTime(new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()));
+}
+function renderTod(){
+  const el = $('tod'); if(!el) return;
+  if(!current || !isFinite(current.lat)){ el.hidden = true; return; }
+  const tn = dayPart(current.lat, current.lon), clk = localClock();
+  el.hidden = false;
+  el.dataset.part = tn.part;
+  el.innerHTML = `<span aria-hidden="true">${TOD_ICON[tn.part]}</span> ${esc(t(TOD_KEY[tn.part]))}${clk ? ` <small>${esc(t('todLocal', {t: clk}))}</small>` : ''}`;
+  el.title = t('todTip');
+}
+function checkTod(){
+  renderTod();
+  if(!current || !isFinite(current.lat) || curPhotos.length < 2) return;
+  const tn = dayPart(current.lat, current.lon);
+  if(todNow && tn.slot === todNow.slot) return;
+  if(Date.now() - todManualAt < 3 * 60000) return;       // 방금 손으로 넘겼으면 조금 기다림
+  const shown = curPhotos[photoIdx];
+  curPhotos = todSort(curPhotos);
+  const first = curPhotos[0];
+  if(first && shown && first.file !== shown.file && photoTod(shown) !== tn.slot) showPhoto(0);
+  else { photoIdx = Math.max(0, curPhotos.indexOf(shown)); updateNav(); }
+  restartRotation();
+}
+setInterval(() => { if(document.visibilityState === 'visible') checkTod(); }, 60000);
+// 시험·문제 확인용 (화면에는 영향 없음)
+window.NEON_STATE = () => ({tods: curPhotos.map(photoTod).join(''), idx: photoIdx, shown: curPhotos[photoIdx] ? photoTod(curPhotos[photoIdx]) : '', first: curPhotos[0] ? photoTod(curPhotos[0]) : '', n: curPhotos.length, rot: rotationSet()});
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') checkTod(); });
 $('lmNext').onclick = () => stepPhoto(1);
 $('lmPrev').onclick = () => stepPhoto(-1);
 // 키보드 ← → (입력 중이거나 창이 열려 있을 땐 무시)
 document.addEventListener('keydown', e => {
-  if(e.altKey || e.ctrlKey || e.metaKey || !$('sheetBg').hidden || !$('langBg').hidden) return;
+  if(e.altKey || e.ctrlKey || e.metaKey || !$('sheetBg').hidden || !$('langBg').hidden || !$('weekBg').hidden) return;
   if(/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) return;
   if(e.key === 'ArrowRight') stepPhoto(LG.dir === 'rtl' ? -1 : 1);
   else if(e.key === 'ArrowLeft') stepPhoto(LG.dir === 'rtl' ? 1 : -1);
@@ -494,7 +585,7 @@ document.addEventListener('keydown', e => {
      !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '') && performance.now() - topSince > 250){ enterBg(); e.preventDefault(); }
 });
 const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
-const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden;
+const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden || !$('weekBg').hidden;
 // PC: 맨 위에 '머문 상태'에서 위로 더 굴리면 (관성 스크롤로 맨 위에 닿은 경우는 제외)
 let topSince = atTop() ? 0 : Infinity, wheelAcc = 0, wheelTimer = null;
 addEventListener('scroll', () => { if(atTop()){ if(topSince === Infinity) topSince = performance.now(); } else topSince = Infinity; }, {passive: true});
@@ -991,7 +1082,7 @@ const grade = i => t('g' + i);
 const PM10_MAX = [30, 80, 150, Infinity];
 const PM25_MAX = [15, 35, 75, Infinity];
 const gradeIdx = (v, maxes) => v == null ? -1 : maxes.findIndex(m => v <= m);
-const gColor = i => i < 0 ? 'rgba(255,255,255,.35)' : `var(--g${i + 1})`;
+const gColor = i => i < 0 ? 'var(--none)' : `var(--g${i + 1})`;
 const WMO = {0:[0,'clear'],1:[1,'partly'],2:[2,'partly'],3:[3,'cloud'],45:[45,'fog'],48:[48,'fog'],51:[51,'drizzle'],53:[53,'drizzle'],55:[55,'rain'],56:[56,'rain'],57:[56,'rain'],
   61:[61,'drizzle'],63:[63,'rain'],65:[65,'rain'],66:[66,'rain'],67:[66,'rain'],71:[71,'snow'],73:[73,'snow'],75:[75,'snow'],77:[77,'snow'],
   80:[80,'rain'],81:[80,'rain'],82:[82,'storm'],85:[85,'snow'],86:[86,'snow'],95:[95,'storm'],96:[96,'storm'],99:[96,'storm']};
@@ -1059,7 +1150,7 @@ const LIFE_ICON = {
 const lifeSVG = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${LIFE_ICON[k]}</svg>`;
 const LIFE_COL = ['var(--g1)', 'var(--g3)', 'var(--g4)'];
 function renderLife(id, items){
-  $(id).innerHTML = items.map(([k, s, txt]) => `<li style="--c:${s < 0 ? 'rgba(255,255,255,.3)' : LIFE_COL[s]}"><span class="li">${lifeSVG(k)}</span><span class="lt"><small>${esc(t(k))}</small><b>${esc(s < 0 ? '--' : txt || t(['sGood', 'sFair', 'sBad'][s]))}</b></span></li>`).join('');
+  $(id).innerHTML = items.map(([k, s, txt]) => `<li style="--c:${s < 0 ? 'var(--none)' : LIFE_COL[s]}"><span class="li">${lifeSVG(k)}</span><span class="lt"><small>${esc(t(k))}</small><b>${esc(s < 0 ? '--' : txt || t(['sGood', 'sFair', 'sBad'][s]))}</b></span></li>`).join('');
 }
 // 앞으로 24시간 막대 (미세먼지: 등급 색 / 습도: 높이 = 습도)
 function renderStrips(w, a, i0){
@@ -1075,7 +1166,7 @@ function renderStrips(w, a, i0){
     const lab = k === 0 ? t('now') : fmtHour(hr);
     dBars.push(`<i style="--c:${gColor(gi)}" title="${esc(lab)} · ${gi < 0 ? '--' : esc(grade(gi))}${p25 != null ? ' · PM2.5 ' + Math.round(p25) : ''}"></i>`);
     const hv = (H.relative_humidity_2m || [])[i];
-    hBars.push(`<i style="--h:${hv == null ? 4 : Math.max(6, Math.min(100, hv))}%;--c:${hv == null ? 'rgba(255,255,255,.2)' : hv < 40 ? '#f5b85b' : hv <= 60 ? '#7ed7a8' : '#6ec6ff'}" title="${esc(lab)} · ${hv == null ? '--' : Math.round(hv) + '%'}"></i>`);
+    hBars.push(`<i style="--h:${hv == null ? 4 : Math.max(6, Math.min(100, hv))}%;--c:${hv == null ? 'var(--none)' : hv < 40 ? '#f5b85b' : hv <= 60 ? '#7ed7a8' : '#6ec6ff'}" title="${esc(lab)} · ${hv == null ? '--' : Math.round(hv) + '%'}"></i>`);
     if(k % 6 === 0) ticks.push(`<span style="grid-column:${k + 1} / span 6">${esc(lab)}</span>`);
     if(gi >= 0){ const sc = gi * 1000 + (p25 || 0); if(!best || sc < best.sc) best = {sc, lab}; }
   }
@@ -1128,7 +1219,7 @@ function clearWeather(){
 async function load(){
   const token = ++loadToken, place = {...current};
   const key = place.lat + ',' + place.lon + '|' + place.name, ck = place.lat + ',' + place.lon;
-  if(key !== shownKey){ shownKey = key; applyPlace(matchCity(place)); clearWeather(); }
+  if(key !== shownKey){ shownKey = key; tzOffset = null; applyPlace(matchCity(place)); clearWeather(); renderTod(); }
   renderChips();
   showErr('');
   $('updated').textContent = t('loading');
@@ -1166,6 +1257,7 @@ async function load(){
 const num = (v, d = 0) => (v == null || !isFinite(v)) ? '--' : (d ? (+v).toFixed(d) : Math.round(v));
 function render(w, a){
   const c = w.current, H = w.hourly;
+  if(isFinite(w.utc_offset_seconds)){ tzOffset = w.utc_offset_seconds; renderTod(); }
   a = a && a.current ? a : EMPTY_AIR;
   if(!a.hourly || !a.hourly.time) a = {...a, hourly: EMPTY_AIR.hourly};
   const nowKey = c.time.slice(0, 13);
@@ -1261,6 +1353,205 @@ function drawTempLine(raw){
 }
 $('hPrev').onclick = () => $('hscroll').scrollBy({left: -CELL * 4, behavior: 'smooth'});
 $('hNext').onclick = () => $('hscroll').scrollBy({left: CELL * 4, behavior: 'smooth'});
+
+/* ───────── 7일 자세히 보기 (시간별 예보 · 미세먼지 · 습도의 '자세히 보기') ─────────
+   날씨는 Open-Meteo 7일 예보(1시간 간격), 미세먼지는 CAMS 대기질 예보(유럽 약 4일 · 세계 약 5일까지) — 예보가 없는 날은 '없음'으로 표시 */
+const API_WEEK = {
+  weather: (lat, lon) => 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
+    '&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,weather_code,is_day,wind_speed_10m,uv_index' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset' +
+    '&timezone=auto&forecast_days=7&wind_speed_unit=ms',
+  air: (lat, lon, domain = 'auto') => 'https://air-quality-api.open-meteo.com/v1/air-quality?latitude=' + lat + '&longitude=' + lon +
+    '&hourly=pm10,pm2_5&timezone=auto&forecast_days=7&domains=' + domain
+};
+const WK = {tab: 'weather', day: 0, data: null, key: '', focus: null, token: 0};
+async function fetchWeek(place){
+  const ck = place.lat + ',' + place.lon, hit = cacheGet('wk', ck);
+  if(hit && Date.now() - hit.at < 30 * 60000) return hit;
+  const airP = (async () => {
+    let a = null;
+    try{ a = await getJSON(API_WEEK.air(place.lat, place.lon), 12000); }catch(e){}
+    if(airBlank(a)){ try{ const g = await getJSON(API_WEEK.air(place.lat, place.lon, 'cams_global'), 12000); if(!airBlank(g)){ g._src = 'global'; return g; } }catch(e){} return null; }
+    return a;
+  })();
+  const w = await getJSON(API_WEEK.weather(place.lat, place.lon), 12000);
+  const a = await airP;
+  const out = {w, a, at: Date.now()};
+  cacheSet('wk', ck, out, 6);
+  return out;
+}
+// 시간별 자료를 날짜별로 묶기
+function weekDays(w, a){
+  const H = w.hourly, D = w.daily, A = (a && a.hourly) || {}, aq = {};
+  (A.time || []).forEach((tm, i) => aq[tm] = i);
+  return D.time.map((date, di) => {
+    const hrs = [];
+    H.time.forEach((tm, i) => {
+      if(tm.slice(0, 10) !== date) return;
+      const ai = aq[tm], p10 = ai === undefined ? null : A.pm10[ai], p25 = ai === undefined ? null : A.pm2_5[ai];
+      hrs.push({tm, hr: +tm.slice(11, 13), i, temp: H.temperature_2m[i], hum: H.relative_humidity_2m[i], pop: (H.precipitation_probability || [])[i],
+        prec: (H.precipitation || [])[i], code: H.weather_code[i], isDay: H.is_day ? H.is_day[i] : 1, wind: (H.wind_speed_10m || [])[i], uv: (H.uv_index || [])[i],
+        p10, p25, g: Math.max(gradeIdx(p10, PM10_MAX), gradeIdx(p25, PM25_MAX))});
+    });
+    const vals = k => hrs.map(h => h[k]).filter(v => v != null && isFinite(v));
+    const avg = arr => arr.length ? arr.reduce((x, y) => x + y, 0) / arr.length : null;
+    const dayH = hrs.filter(h => h.hr >= 7 && h.hr <= 21);                       // 생활 지수는 사람이 움직이는 낮 시간 기준
+    const gs = hrs.filter(h => h.g >= 0), dgs = dayH.filter(h => h.g >= 0);
+    const hum = vals('hum'), dHum = dayH.map(h => h.hum).filter(v => v != null);
+    let best = null;
+    dgs.forEach(h => { const sc = h.g * 1000 + (h.p25 || 0); if(!best || sc < best.sc) best = {sc, hr: h.hr}; });
+    return {date, di, hrs,
+      code: D.weather_code[di], tmax: D.temperature_2m_max[di], tmin: D.temperature_2m_min[di],
+      popMax: (D.precipitation_probability_max || [])[di], precSum: (D.precipitation_sum || [])[di],
+      windMax: (D.wind_speed_10m_max || [])[di], uvMax: (D.uv_index_max || [])[di],
+      sunrise: (D.sunrise || [])[di], sunset: (D.sunset || [])[di],
+      airHours: gs.length, gWorst: gs.length ? Math.max(...gs.map(h => h.g)) : -1, gDay: dgs.length ? Math.max(...dgs.map(h => h.g)) : (gs.length ? Math.max(...gs.map(h => h.g)) : -1),
+      p10max: vals('p10').length ? Math.max(...vals('p10')) : null, p25max: vals('p25').length ? Math.max(...vals('p25')) : null,
+      p10avg: avg(vals('p10')), p25avg: avg(vals('p25')), best,
+      humMin: hum.length ? Math.min(...hum) : null, humMax: hum.length ? Math.max(...hum) : null, humAvg: avg(hum), humDayAvg: avg(dHum.length ? dHum : hum)};
+  });
+}
+const dustLifeItems = g => [
+  ['outdoor', g < 0 ? -1 : [0, 0, 2, 2][g]],
+  ['vent', g < 0 ? -1 : [0, 0, 1, 2][g]],
+  ['mask', g < 0 ? -1 : [0, 0, 1, 2][g], g < 0 ? '' : t(['maskNo', 'maskNo', 'maskRec', 'maskMust'][g])],
+  ['sensitive', g < 0 ? -1 : [0, 1, 2, 2][g]]
+];
+const humLifeItems = (laundryH, skinH, moldH) => [
+  ['laundry', laundryH == null ? -1 : laundryH < 50 ? 0 : laundryH < 70 ? 1 : 2],
+  ['skin', skinH == null ? -1 : skinH < 30 ? 2 : skinH < 40 ? 1 : 0],
+  ['mold', moldH == null ? -1 : moldH <= 60 ? 0 : moldH <= 75 ? 1 : 2]
+];
+const lifeHTML = items => items.map(([k, s, txt]) => `<li style="--c:${s < 0 ? 'var(--none)' : LIFE_COL[s]}"><span class="li">${lifeSVG(k)}</span><span class="lt"><small>${esc(t(k))}</small><b>${esc(s < 0 ? '--' : txt || t(['sGood', 'sFair', 'sBad'][s]))}</b></span></li>`).join('');
+const humColor = v => v == null ? 'var(--none)' : v < 40 ? '#f5b85b' : v <= 60 ? '#7ed7a8' : '#6ec6ff';
+function dayLabel(d){
+  const dt = new Date(d.date + 'T12:00:00Z');
+  const wd = (() => { try{ return new Intl.DateTimeFormat(intlLang(), {weekday: 'short', timeZone: 'UTC'}).format(dt); }catch(e){ return ''; } })();
+  const md = (() => { try{ return new Intl.DateTimeFormat(intlLang(), {month: 'numeric', day: 'numeric', timeZone: 'UTC'}).format(dt); }catch(e){ return d.date.slice(5); } })();
+  return {top: d.di === 0 ? t('today') : d.di === 1 ? t('tomorrow') : wd, sub: d.di <= 1 ? wd + ' ' + md : md};
+}
+const hm = iso => { if(!iso) return '--'; const hh = +iso.slice(11, 13), mm = iso.slice(14, 16); try{ return new Intl.DateTimeFormat(intlLang(), Object.assign({hour: 'numeric', minute: '2-digit', timeZone: 'UTC'}, LANG === 'ko' ? {hourCycle: 'h23'} : {})).format(Date.UTC(2020, 0, 1, hh, +mm)); }catch(e){ return iso.slice(11, 16); } };
+function renderWeekDays(days){
+  const lo = Math.min(...days.map(d => d.tmin).filter(isFinite)), hi = Math.max(...days.map(d => d.tmax).filter(isFinite)), span = Math.max(1, hi - lo);
+  $('wDays').innerHTML = days.map(d => {
+    const L = dayLabel(d), [txt, kind] = wmo(d.code);
+    const a = ((d.tmin - lo) / span * 100).toFixed(1), b = ((d.tmax - lo) / span * 100).toFixed(1);
+    const dg = d.gDay;
+    return `<li><button type="button" class="wday${d.di === WK.day ? ' on' : ''}" data-day="${d.di}" aria-pressed="${d.di === WK.day}">` +
+      `<span class="wdl"><b>${esc(L.top)}</b><small>${esc(L.sub)}</small></span>` +
+      `<span class="wdi" title="${esc(txt)}">${icon(kind, 1)}</span>` +
+      `<span class="wdp" title="${esc(t('rain'))}">☂ ${num(d.popMax)}%</span>` +
+      `<span class="wdt"><small>${num(d.tmin)}°</small><span class="wbar"><i style="left:${a}%;right:${(100 - b).toFixed(1)}%"></i></span><b>${num(d.tmax)}°</b></span>` +
+      `<span class="wdd" style="--c:${gColor(dg)}" title="${esc(t('dust'))}">${dg < 0 ? '--' : esc(grade(dg))}</span>` +
+      `<span class="wdh" style="--c:${humColor(d.humAvg)}" title="${esc(t('humidity'))}">💧 ${num(d.humAvg)}%</span>` +
+      `</button></li>`;
+  }).join('');
+}
+function hourCells(d, nowTm){
+  return d.hrs.map(h => { const [txt, kind] = wmo(h.code), now = h.tm === nowTm;
+    return `<div class="whc${now ? ' nowc' : ''}" title="${esc(txt)}"><small>${now ? esc(t('now')) : fmtHour(h.hr)}</small><span class="wi">${icon(kind, h.isDay)}</span>` +
+      `<b>${num(h.temp)}°</b><span class="hp">☂ ${num(h.pop)}%</span><span class="hh">💧 ${num(h.hum)}%</span><i style="--c:${gColor(h.g)}"></i></div>`; }).join('');
+}
+function barsHTML(d, kind, nowTm){
+  const bars = d.hrs.map(h => {
+    const lab = fmtHour(h.hr);
+    if(kind === 'dust') return `<i class="${h.tm === nowTm ? 'nowb' : ''}" style="--c:${gColor(h.g)}" title="${esc(lab)} · ${h.g < 0 ? '--' : esc(grade(h.g))}${h.p10 != null ? ' · PM10 ' + Math.round(h.p10) : ''}${h.p25 != null ? ' · PM2.5 ' + Math.round(h.p25) : ''}"></i>`;
+    return `<i class="${h.tm === nowTm ? 'nowb' : ''}" style="--h:${h.hum == null ? 4 : Math.max(6, Math.min(100, h.hum))}%;--c:${humColor(h.hum)}" title="${esc(lab)} · ${h.hum == null ? '--' : Math.round(h.hum) + '%'}"></i>`;
+  });
+  const ticks = d.hrs.filter((h, k) => k % 6 === 0).map((h, k) => `<span style="grid-column:${k * 6 + 1} / span 6">${esc(fmtHour(h.hr))}</span>`);
+  return `<div class="sbars${kind === 'hum' ? ' hbars' : ''}" style="--n:${d.hrs.length || 24}">${bars.join('')}</div><div class="sticks" style="--n:${d.hrs.length || 24}">${ticks.join('')}</div>`;
+}
+const stat = (label, val) => `<div class="wst"><small>${esc(label)}</small><b>${val}</b></div>`;
+function renderWeekDetail(){
+  const days = WK.days; if(!days) return;
+  const d = days[WK.day] || days[0], L = dayLabel(d);
+  const nowTm = (() => { if(tzOffset == null) return ''; const x = new Date(Date.now() + tzOffset * 1000); return x.toISOString().slice(0, 13) + ':00'; })();
+  let html = `<h3 class="wdh3">${esc(L.top)} <small>${esc(L.sub)}</small></h3>`;
+  if(WK.tab === 'weather'){
+    const [txt, kind] = wmo(d.code);
+    html += `<div class="wsum"><span class="wbig">${icon(kind, 1)}</span><div><b class="wdesc">${esc(txt)}</b><span class="wtemp">${num(d.tmax)}° <small>/ ${num(d.tmin)}°</small></span></div></div>` +
+      `<div class="wstats">${stat(t('rain'), num(d.popMax) + '%')}${stat(t('rainAmt'), num(d.precSum, 1) + ' mm')}${stat(t('wind'), num(d.windMax, 1) + ' m/s')}${stat(t('uv'), num(d.uvMax, 1))}${stat(t('sunrise'), esc(hm(d.sunrise)))}${stat(t('sunset'), esc(hm(d.sunset)))}</div>` +
+      `<h4 class="wh4">${esc(t('dayHours'))}</h4><div class="whscroll" tabindex="0"><div class="whcells">${hourCells(d, nowTm)}</div></div>` +
+      `<p class="legend"><i class="g1"></i>${esc(t('g0'))} <i class="g2"></i>${esc(t('g1'))} <i class="g3"></i>${esc(t('g2'))} <i class="g4"></i>${esc(t('g3'))} <em>${esc(t('barNote'))}</em></p>`;
+  } else if(WK.tab === 'dust'){
+    if(!d.airHours){
+      html += `<p class="advice wnone">${esc(t('noAirFc'))}</p>`;
+    } else {
+      const g = d.gDay, gw = d.gWorst;
+      html += `<div class="dhero wdhero" data-g="${gw}" style="--c:${gColor(gw)}"><span class="dface">${gw < 0 ? NOFACE : faceSVG(gw)}</span><div class="dgrade"><b>${esc(grade(gw))}</b><small>${esc(t('worstDay'))}</small></div></div>` +
+        `<div class="wstats">${stat('PM10 ' + t('high'), num(d.p10max) + ' ㎍/㎥')}${stat('PM10 ' + t('avg'), num(d.p10avg) + ' ㎍/㎥')}${stat('PM2.5 ' + t('high'), num(d.p25max) + ' ㎍/㎥')}${stat('PM2.5 ' + t('avg'), num(d.p25avg) + ' ㎍/㎥')}</div>` +
+        `<p class="advice" style="--c:${gColor(g)}">${esc(t('adv' + Math.max(0, g)))}</p>` +
+        `<div class="strip"><div class="shead"><span>${esc(t('dayHours'))}</span>${d.best ? `<span class="best">${esc(t('bestTime', {t: fmtHour(d.best.hr)}))}</span>` : ''}</div>${barsHTML(d, 'dust', nowTm)}</div>` +
+        `<h4 class="wh4">${esc(t('dayLife'))}</h4><ul class="life">${lifeHTML(dustLifeItems(g))}</ul>` +
+        (d.airHours < d.hrs.length ? `<p class="fine">${esc(t('noAirFc'))}</p>` : '') +
+        (WK.data.a && WK.data.a._src === 'global' ? `<p class="fine">${esc(t('airGlobal'))}</p>` : '');
+    }
+  } else {
+    const h = d.humAvg;
+    html += `<div class="whum"><div class="bignum"><span>${num(h)}</span><small>%</small></div><p class="muted">${esc(t('humRange', {a: num(d.humMin), b: num(h), c: num(d.humMax)}))}</p></div>` +
+      `<div class="humbar"><div class="zone"></div><i style="left:${Math.max(0, Math.min(100, h || 0))}%"></i></div>` +
+      `<div class="humlabels"><span>${esc(t('dry'))}</span><span>${esc(t('comfy'))}</span><span>${esc(t('humid'))}</span></div>` +
+      (h == null ? '' : `<p class="advice">${esc(t('hum' + (h < 30 ? 0 : h < 40 ? 1 : h <= 60 ? 2 : h <= 75 ? 3 : 4)))}</p>`) +
+      `<div class="strip hstrip"><div class="shead"><span>${esc(t('dayHours'))}</span></div>${barsHTML(d, 'hum', nowTm)}</div>` +
+      `<h4 class="wh4">${esc(t('dayLife'))}</h4><ul class="life life3">${lifeHTML(humLifeItems(d.humDayAvg, d.humMin, d.humAvg))}</ul>`;
+  }
+  $('wDetail').innerHTML = html;
+  const sc = $('wDetail').querySelector('.whscroll');
+  if(sc){ const n = sc.querySelector('.nowc'); sc.scrollLeft = n ? Math.max(0, n.offsetLeft - 8) : (WK.day === 0 ? 0 : sc.scrollLeft); }
+}
+function setWeekTab(tab){
+  WK.tab = tab;
+  $('wTabs').querySelectorAll('[data-tab]').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+  $('weekBg').querySelector('.weeksheet').dataset.tab = tab;
+  renderWeekDetail();
+}
+async function openWeek(tab){
+  WK.focus = document.activeElement;
+  const place = {...current}; if(!place || !isFinite(place.lat)) return;
+  $('weekPlace').textContent = '· ' + ($('cityKo').textContent || place.name || '');
+  $('weekBg').hidden = false;
+  document.documentElement.classList.add('noscroll');
+  const key = place.lat + ',' + place.lon;
+  if(WK.key !== key){ WK.day = 0; WK.days = null; }
+  setWeekTab(tab);
+  setTimeout(() => $('closeWeek').focus({preventScroll: true}), 30);
+  if(WK.days && WK.key === key && Date.now() - WK.data.at < 30 * 60000) return;
+  const tok = ++WK.token;
+  $('wDays').innerHTML = `<li class="wload">${esc(t('loading'))}</li>`; $('wDetail').innerHTML = '';
+  try{
+    const data = await fetchWeek(place);
+    if(tok !== WK.token || $('weekBg').hidden) return;
+    if(isFinite(data.w.utc_offset_seconds) && tzOffset == null) tzOffset = data.w.utc_offset_seconds;
+    WK.data = data; WK.key = key; WK.days = weekDays(data.w, data.a);
+    renderWeekDays(WK.days); renderWeekDetail();
+  }catch(err){
+    if(tok !== WK.token) return;
+    $('wDays').innerHTML = `<li class="wload">${esc(t('errNet', {e: err.message}))}</li>`;
+  }
+}
+function closeWeek(){
+  $('weekBg').hidden = true; WK.token++;
+  if(!$('viewer') || $('viewer').hidden) document.documentElement.classList.remove('noscroll');
+  if(WK.focus && WK.focus.focus) WK.focus.focus({preventScroll: true});
+}
+document.querySelectorAll('.morebtn').forEach(b => b.addEventListener('click', () => openWeek(b.dataset.week)));
+$('closeWeek').onclick = closeWeek;
+$('weekBg').addEventListener('click', e => { if(e.target === $('weekBg')) closeWeek(); });
+$('wTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if(b) setWeekTab(b.dataset.tab); });
+$('wTabs').addEventListener('keydown', e => {
+  if(e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const tabs = [...$('wTabs').querySelectorAll('[data-tab]')], i = tabs.findIndex(b => b.dataset.tab === WK.tab);
+  const n = tabs[(i + ((e.key === 'ArrowRight') !== (LG.dir === 'rtl') ? 1 : tabs.length - 1)) % tabs.length];
+  setWeekTab(n.dataset.tab); n.focus();
+});
+$('wDays').addEventListener('click', e => {
+  const b = e.target.closest('.wday'); if(!b || !WK.days) return;
+  WK.day = +b.dataset.day;
+  $('wDays').querySelectorAll('.wday').forEach(x => { const on = +x.dataset.day === WK.day; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+  renderWeekDetail();
+  const det = $('wDetail'); if(det && det.getBoundingClientRect().top > innerHeight * .7) det.scrollIntoView({behavior: 'smooth', block: 'start'});
+});
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !$('weekBg').hidden) closeWeek(); });
 
 function renderChips(){
   // 즐겨찾기(★)를 맨 앞에, 그다음 저장된 지역
@@ -1462,6 +1753,31 @@ $('results').addEventListener('click', e => {
   toast(t('loadingPlace', {name: r.name}));
 });
 
+/* 밝은 모드 · 어두운 모드 (이 기기에 저장, 처음엔 어두운 모드) */
+const THEME_ICON = {
+  light: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M20.2 14.6A8.4 8.4 0 0 1 9.4 3.8a8.4 8.4 0 1 0 10.8 10.8z"/></svg>'
+};
+const curTheme = () => document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+function renderThemeBtn(){
+  const b = $('themeBtn'); if(!b) return;
+  const light = curTheme() === 'light', next = light ? 'themeDark' : 'themeLight';
+  b.innerHTML = light ? THEME_ICON.dark : THEME_ICON.light;   // 누르면 바뀔 모드의 아이콘
+  b.setAttribute('aria-pressed', light ? 'true' : 'false');
+  b.setAttribute('aria-label', t(next)); b.title = t(next);
+}
+function setTheme(mode, say){
+  const root = document.documentElement;
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){ root.classList.add('theming'); clearTimeout(setTheme._t); setTheme._t = setTimeout(() => root.classList.remove('theming'), 600); }
+  if(mode === 'light') root.dataset.theme = 'light'; else delete root.dataset.theme;
+  store.set('theme', mode);
+  const m = document.querySelector('meta[name=theme-color]'); if(m) m.content = mode === 'light' ? '#F3F5FA' : '#0b0d14';
+  renderThemeBtn();
+  if(say) toast(t(mode === 'light' ? 'themeLightOn' : 'themeDarkOn'));
+}
+$('themeBtn').addEventListener('click', () => setTheme(curTheme() === 'light' ? 'dark' : 'light', true));
+renderThemeBtn();
+
 /* 즐겨찾기: ★ 로 고정한 지역 (이 기기에만 저장, 최대 20곳, 검색 기록을 지워도 남음) */
 const FAV_MAX = 20;
 let favs = (() => { const f = store.get('favs', []); return Array.isArray(f) ? f.filter(x => x && isFinite(x.lat) && isFinite(x.lon) && x.name).slice(0, FAV_MAX) : []; })();
@@ -1637,7 +1953,15 @@ $('installBtn').onclick = async () => {
   else if(isIOS) toast(t('installIOS'));
 };
 window.addEventListener('appinstalled', () => { $('installBtn').hidden = true; toast(t('installed')); });
-if('serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+if('serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol)){
+  // 새 버전을 올리면: sw.js 를 항상 새로 확인 → 새 서비스워커가 자리 잡는 순간 한 번만 새로고침
+  const hadSW = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if(hadSW && !reloaded){ reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(reg => {
+    document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
 
 $('refreshBtn').onclick = load;
 // 작은 위젯 창 열기 (Windows·Mac 바탕화면에 띄워두기용)
@@ -1712,7 +2036,7 @@ function applyLangChoice(choice){
   const code = choice === 'auto' ? (LG.pickLang(navigator.languages || [navigator.language]) || 'en') : choice;
   LANG = LG.setLang(code);
   try{ const u = new URL(location.href); if(u.searchParams.has('lang')){ u.searchParams.delete('lang'); history.replaceState(null, '', u.toString()); } }catch(e){}
-  renderStatic(); localizePicks(); renderSaved(); renderChips(); renderHistory();
+  renderStatic(); localizePicks(); renderSaved(); renderChips(); renderHistory(); renderThemeBtn();
   tipKey = 'See'; [...$('tipTabs').children].forEach(b => b.classList.toggle('on', b.dataset.k === 'See'));
   shownKey = null; load();
   closeLang();

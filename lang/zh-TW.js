@@ -52,3 +52,5 @@ Object.assign(NEON_I18N['zh-TW'], {next24:"未來24小時空氣品質", humNext:
 Object.assign(NEON_I18N['zh-TW'], {setBg:"設為背景", bgSet:"已設為背景", prevPhoto:"上一張", nextPhoto:"下一張"});
 Object.assign(NEON_I18N['zh-TW'], {bgView:"全螢幕查看背景", bgBack:"↓ 返回", pullHint:"在頂部繼續下拉可全螢幕查看背景照片"});
 Object.assign(NEON_I18N['zh-TW'], {favs:"收藏", favAdd:"將{name}加入收藏", favDel:"從收藏中移除{name}", favAdded:"★ 已加入收藏", favRemoved:"已從收藏中移除", favFull:"最多可收藏20個地點"});
+Object.assign(NEON_I18N['zh-TW'], {themeLight:"淺色模式", themeDark:"深色模式", themeLightOn:"☀️ 已切換為淺色模式", themeDarkOn:"🌙 已切換為深色模式"});
+Object.assign(NEON_I18N['zh-TW'], {more:"查看詳情", weekTitle:"7天預報", today:"今天", tabWeather:"天氣", rainAmt:"降水量", uv:"紫外線", sunrise:"日出", sunset:"日落", worstDay:"全天最差時段", avg:"平均", noAirFc:"這一天還沒有空氣品質預報。空氣品質預報只涵蓋未來約4～5天。", dayLife:"當天生活指數（白天7～21時）", humRange:"最低 {a}% · 平均 {b}% · 最高 {c}%", weekSrc:"天氣：Open-Meteo 預報 · 空氣：CAMS 空氣品質預報 · 時間為當地時間", dayHours:"逐小時", todDawn:"黎明", todMorning:"早晨", todNoon:"中午", todAfternoon:"下午", todEvening:"傍晚", todNight:"夜晚", todLocal:"當地 {t}", todTip:"會自動顯示與當地目前時段相符的照片"});

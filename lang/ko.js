@@ -52,3 +52,5 @@ Object.assign(NEON_I18N['ko'], {next24:"앞으로 24시간 미세먼지", humNex
 Object.assign(NEON_I18N['ko'], {setBg:"배경으로 설정", bgSet:"배경으로 설정했어요", prevPhoto:"이전 사진", nextPhoto:"다음 사진"});
 Object.assign(NEON_I18N['ko'], {bgView:"배경 전체 보기", bgBack:"↓ 돌아가기", pullHint:"맨 위에서 더 당기면 배경 사진 전체 보기"});
 Object.assign(NEON_I18N['ko'], {favs:"즐겨찾기", favAdd:"{name} 즐겨찾기에 추가", favDel:"{name} 즐겨찾기 해제", favAdded:"★ 즐겨찾기에 추가했어요", favRemoved:"즐겨찾기에서 뺐어요", favFull:"즐겨찾기는 최대 20곳까지예요"});
+Object.assign(NEON_I18N['ko'], {themeLight:"밝은 모드", themeDark:"어두운 모드", themeLightOn:"☀️ 밝은 모드로 바꿨어요", themeDarkOn:"🌙 어두운 모드로 바꿨어요"});
+Object.assign(NEON_I18N['ko'], {more:"자세히 보기", weekTitle:"7일 예보", today:"오늘", tabWeather:"날씨", rainAmt:"강수량", uv:"자외선", sunrise:"일출", sunset:"일몰", worstDay:"하루 중 가장 나쁠 때", avg:"평균", noAirFc:"이날은 아직 미세먼지 예보가 없어요. 대기질 예보는 약 4~5일 뒤까지만 나와요.", dayLife:"이날 생활 지수 (낮 7~21시 기준)", humRange:"최저 {a}% · 평균 {b}% · 최고 {c}%", weekSrc:"날씨: Open-Meteo 예보 · 미세먼지: CAMS 대기질 예보 · 시간은 그 지역 기준", dayHours:"시간별", todDawn:"새벽", todMorning:"아침", todNoon:"낮", todAfternoon:"오후", todEvening:"저녁", todNight:"밤", todLocal:"현지 {t}", todTip:"그 지역의 지금 시간대에 맞는 사진이 자동으로 나와요"});

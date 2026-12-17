@@ -52,3 +52,5 @@ Object.assign(NEON_I18N['ja'], {next24:"今後24時間の大気質", humNext:"�
 Object.assign(NEON_I18N['ja'], {setBg:"背景に設定", bgSet:"背景に設定しました", prevPhoto:"前の写真", nextPhoto:"次の写真"});
 Object.assign(NEON_I18N['ja'], {bgView:"背景を全画面で見る", bgBack:"↓ 戻る", pullHint:"一番上でさらに引くと背景写真を全画面表示"});
 Object.assign(NEON_I18N['ja'], {favs:"お気に入り", favAdd:"{name}をお気に入りに追加", favDel:"{name}をお気に入りから削除", favAdded:"★ お気に入りに追加しました", favRemoved:"お気に入りから削除しました", favFull:"お気に入りは最大20件までです"});
+Object.assign(NEON_I18N['ja'], {themeLight:"ライトモード", themeDark:"ダークモード", themeLightOn:"☀️ ライトモードにしました", themeDarkOn:"🌙 ダークモードにしました"});
+Object.assign(NEON_I18N['ja'], {more:"詳しく見る", weekTitle:"7日間予報", today:"今日", tabWeather:"天気", rainAmt:"降水量", uv:"紫外線", sunrise:"日の出", sunset:"日の入り", worstDay:"1日で最も悪い時", avg:"平均", noAirFc:"この日の大気予報はまだありません。大気質の予報は約4〜5日先までです。", dayLife:"この日の生活指数（日中7〜21時）", humRange:"最低 {a}%・平均 {b}%・最高 {c}%", weekSrc:"天気: Open-Meteo 予報・大気: CAMS 大気質予報・時刻は現地時間", dayHours:"時間ごと", todDawn:"明け方", todMorning:"朝", todNoon:"昼", todAfternoon:"午後", todEvening:"夕方", todNight:"夜", todLocal:"現地 {t}", todTip:"現地の時間帯に合った写真に自動で切り替わります"});

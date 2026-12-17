@@ -6,6 +6,7 @@
 <title data-i18n="title">NEON SKY · 도시 날씨·미세먼지</title>
 <meta name="description" data-i18n-attr="content:metaDesc" content="도시의 랜드마크 사진 위에 미세먼지(PM10·PM2.5), 습도, 시간별 날씨, 그 도시의 주요 산업과 특산물을 보여주는 날씨 웹앱">
 <meta name="theme-color" content="#0b0d14">
+<script>try{if(JSON.parse(localStorage.getItem('neon_theme'))==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name=theme-color]').content='#F3F5FA';}}catch(e){}</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="NEON SKY">
@@ -50,6 +51,7 @@
     <button class="btn ghost" id="shareBtn" data-i18n="share">공유</button>
     <button class="btn ghost" id="openApp" data-i18n-attr="title:openBig,aria-label:openBig" title="큰 화면으로 열기">↗</button>
     <button class="btn ghost" id="refreshBtn" data-i18n-attr="aria-label:refresh,title:refresh" aria-label="새로고침">↻</button>
+    <button class="btn ghost themebtn" id="themeBtn" aria-pressed="false" aria-label="밝은 모드" title="밝은 모드"></button>
     <button class="btn ghost langbtn" id="langBtn" data-i18n-attr="aria-label:language,title:language" aria-label="언어"><span aria-hidden="true">🌐</span> <span id="langName">한국어</span></button>
     <button class="btn solid" id="openSettings" data-i18n="changePlace">지역 변경</button>
   </div>
@@ -60,7 +62,7 @@
 <!-- ───── 도시 포스터 + 현재 날씨 ───── -->
 <section class="hero wrap">
   <div class="where">
-    <p class="kicker"><span id="country">—</span><span class="dot">·</span><span class="lm">📍 <span id="landmark" data-i18n="landmark">랜드마크</span></span><button class="bgopen" id="bgOpen" data-i18n-attr="aria-label:bgView,title:bgView" aria-label="배경 전체 보기"><span aria-hidden="true">⤢</span><span class="bgl" data-i18n="bgView">배경 전체 보기</span></button><span class="lmnav" id="lmNav" hidden><button class="lmbtn" id="lmPrev" data-i18n-attr="aria-label:prevLandmark,title:prevLandmark" aria-label="이전 랜드마크">‹</button><span class="lmcount" id="lmCount"></span><button class="lmbtn" id="lmNext" data-i18n-attr="aria-label:nextLandmark,title:nextLandmark" aria-label="다음 랜드마크">›</button></span></p>
+    <p class="kicker"><span id="country">—</span><span class="dot">·</span><span class="lm">📍 <span id="landmark" data-i18n="landmark">랜드마크</span></span><span class="tod" id="tod" hidden></span><button class="bgopen" id="bgOpen" data-i18n-attr="aria-label:bgView,title:bgView" aria-label="배경 전체 보기"><span aria-hidden="true">⤢</span><span class="bgl" data-i18n="bgView">배경 전체 보기</span></button><span class="lmnav" id="lmNav" hidden><button class="lmbtn" id="lmPrev" data-i18n-attr="aria-label:prevLandmark,title:prevLandmark" aria-label="이전 랜드마크">‹</button><span class="lmcount" id="lmCount"></span><button class="lmbtn" id="lmNext" data-i18n-attr="aria-label:nextLandmark,title:nextLandmark" aria-label="다음 랜드마크">›</button></span></p>
     <h1 class="city-en" id="cityEn">NEON SKY</h1>
     <p class="city-ko"><span id="cityKo" data-i18n="setPlace">지역을 설정하세요</span> <button type="button" class="favbtn" id="favBtn" aria-pressed="false" aria-label="즐겨찾기" hidden>☆</button> <small id="placeSub"></small></p>
     <ul class="glance" id="glance"></ul>
@@ -90,7 +92,7 @@
 
   <!-- 시간별 -->
   <section class="card hourly-card">
-    <div class="chead"><h2 data-i18n="hourly">시간별 예보</h2><span class="muted" id="updated">--:--</span></div>
+    <div class="chead"><h2 data-i18n="hourly">시간별 예보</h2><span class="chr"><span class="muted" id="updated">--:--</span><button type="button" class="morebtn" data-week="weather"><span data-i18n="more">자세히 보기</span> <span aria-hidden="true">›</span></button></span></div>
     <div class="hscroll" id="hscroll">
       <div class="htrack" dir="ltr">
         <svg class="tline" id="tline" aria-hidden="true"></svg>
@@ -106,7 +108,7 @@
 
   <!-- 미세먼지 -->
   <section class="card dust">
-    <div class="chead"><h2 data-i18n="dust">미세먼지</h2><span class="muted" data-i18n="dustStd">환경부 예보 등급</span></div>
+    <div class="chead"><h2 data-i18n="dust">미세먼지</h2><span class="chr"><span class="muted" data-i18n="dustStd">환경부 예보 등급</span><button type="button" class="morebtn" data-week="dust"><span data-i18n="more">자세히 보기</span> <span aria-hidden="true">›</span></button></span></div>
     <div class="dhero" id="dHero">
       <span class="dface" id="dFace" aria-hidden="true"></span>
       <div class="dgrade"><b id="dGrade">--</b><small id="dBasis"></small></div>
@@ -135,7 +137,7 @@
 
   <!-- 습도 -->
   <section class="card hum">
-    <div class="chead"><h2 data-i18n="humidity">습도</h2><span class="muted" data-i18n="humSub">지상 2m 상대습도</span></div>
+    <div class="chead"><h2 data-i18n="humidity">습도</h2><span class="chr"><span class="muted" data-i18n="humSub">지상 2m 상대습도</span><button type="button" class="morebtn" data-week="hum"><span data-i18n="more">자세히 보기</span> <span aria-hidden="true">›</span></button></span></div>
     <div class="humwrap">
       <div class="bignum"><span id="hum">--</span><small>%</small></div>
       <div class="humbar"><div class="zone"></div><i id="humMark"></i></div>
@@ -183,6 +185,24 @@
   <p id="footWx"></p>
   <p id="footCr"></p>
 </footer>
+
+<!-- ───── 7일 자세히 보기 ───── -->
+<div class="sheet-bg" id="weekBg" hidden>
+  <div class="sheet weeksheet" role="dialog" aria-modal="true" aria-labelledby="weekTitle">
+    <div class="chead">
+      <h2 id="weekTitle"><span data-i18n="weekTitle">7일 예보</span> <small id="weekPlace"></small></h2>
+      <button class="btn ghost sm" id="closeWeek" data-i18n-attr="aria-label:close" aria-label="닫기">✕</button>
+    </div>
+    <div class="wtabs" role="tablist" id="wTabs">
+      <button type="button" role="tab" data-tab="weather" data-i18n="tabWeather">날씨</button>
+      <button type="button" role="tab" data-tab="dust" data-i18n="dust">미세먼지</button>
+      <button type="button" role="tab" data-tab="hum" data-i18n="humidity">습도</button>
+    </div>
+    <ol class="wdays" id="wDays"></ol>
+    <section class="wdetail" id="wDetail" aria-live="polite"></section>
+    <p class="fine" id="wSrc" data-i18n="weekSrc">날씨: Open-Meteo 예보 · 미세먼지: CAMS 대기질 예보 · 시간은 그 지역 기준</p>
+  </div>
+</div>
 
 <!-- ───── 지역 설정 시트 ───── -->
 <div class="sheet-bg" id="sheetBg" hidden>
