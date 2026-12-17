@@ -62,7 +62,11 @@
 <!-- ───── 도시 포스터 + 현재 날씨 ───── -->
 <section class="hero wrap">
   <div class="where">
-    <p class="kicker"><span id="country">—</span><span class="dot">·</span><span class="lm">📍 <span id="landmark" data-i18n="landmark">랜드마크</span></span><span class="tod" id="tod" hidden></span><button class="bgopen" id="bgOpen" data-i18n-attr="aria-label:bgView,title:bgView" aria-label="배경 전체 보기"><span aria-hidden="true">⤢</span><span class="bgl" data-i18n="bgView">배경 전체 보기</span></button><span class="lmnav" id="lmNav" hidden><button class="lmbtn" id="lmPrev" data-i18n-attr="aria-label:prevLandmark,title:prevLandmark" aria-label="이전 랜드마크">‹</button><span class="lmcount" id="lmCount"></span><button class="lmbtn" id="lmNext" data-i18n-attr="aria-label:nextLandmark,title:nextLandmark" aria-label="다음 랜드마크">›</button></span></p>
+    <!-- 사진 조작 버튼: 항상 같은 자리 (사진 이름 길이와 상관없이) -->
+    <div class="phctl">
+      <span class="lmnav" id="lmNav" hidden><button class="lmbtn" id="lmPrev" data-i18n-attr="aria-label:prevLandmark,title:prevLandmark" aria-label="이전 랜드마크">‹</button><span class="lmcount" id="lmCount"></span><button class="lmbtn" id="lmNext" data-i18n-attr="aria-label:nextLandmark,title:nextLandmark" aria-label="다음 랜드마크">›</button></span><button class="bgopen" id="bgOpen" data-i18n-attr="aria-label:bgView,title:bgView" aria-label="배경 전체 보기"><span aria-hidden="true">⤢</span><span class="bgl" data-i18n="bgView">배경 전체 보기</span></button><span class="tod" id="tod" hidden></span>
+    </div>
+    <p class="kicker"><span id="country">—</span><span class="dot">·</span><span class="lm">📍 <span id="landmark" data-i18n="landmark">랜드마크</span></span></p>
     <h1 class="city-en" id="cityEn">NEON SKY</h1>
     <p class="city-ko"><span id="cityKo" data-i18n="setPlace">지역을 설정하세요</span> <button type="button" class="favbtn" id="favBtn" aria-pressed="false" aria-label="즐겨찾기" hidden>☆</button> <small id="placeSub"></small></p>
     <ul class="glance" id="glance"></ul>
