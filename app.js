@@ -519,7 +519,7 @@ $('lmNext').onclick = () => stepPhoto(1);
 $('lmPrev').onclick = () => stepPhoto(-1);
 // 키보드 ← → (입력 중이거나 창이 열려 있을 땐 무시)
 document.addEventListener('keydown', e => {
-  if(e.altKey || e.ctrlKey || e.metaKey || !$('sheetBg').hidden || !$('langBg').hidden || !$('weekBg').hidden) return;
+  if(e.altKey || e.ctrlKey || e.metaKey || !$('sheetBg').hidden || !$('langBg').hidden || !$('weekBg').hidden || !$('geoAsk').hidden) return;
   if(/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) return;
   if(e.key === 'ArrowRight') stepPhoto(LG.dir === 'rtl' ? -1 : 1);
   else if(e.key === 'ArrowLeft') stepPhoto(LG.dir === 'rtl' ? 1 : -1);
@@ -585,7 +585,7 @@ document.addEventListener('keydown', e => {
      !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '') && performance.now() - topSince > 250){ enterBg(); e.preventDefault(); }
 });
 const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
-const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden || !$('weekBg').hidden;
+const blocked = () => WIDGET || !$('sheetBg').hidden || !$('langBg').hidden || !$('viewer').hidden || !$('weekBg').hidden || !$('geoAsk').hidden;
 // PC: 맨 위에 '머문 상태'에서 위로 더 굴리면 (관성 스크롤로 맨 위에 닿은 경우는 제외)
 let topSince = atTop() ? 0 : Infinity, wheelAcc = 0, wheelTimer = null;
 addEventListener('scroll', () => { if(atTop()){ if(topSince === Infinity) topSince = performance.now(); } else topSince = Infinity; }, {passive: true});
@@ -693,6 +693,107 @@ async function discoverLandmarks(lat, lon){
   }
   list = list.slice(0, 8);
   if(list.length) cacheSet('sights', ck, list, 60);   // 빈 결과는 저장하지 않음 (일시적 실패일 수 있어서 다음에 다시 찾기)
+  return list;
+}
+
+/* ───────── 주변 명소 (넓게·많이) ─────────
+   위키데이터에서 반경 안의 장소를 '인기순(위키백과 언어 수)'으로 받고, 장소 종류(P31)로 명소만 고름.
+   종류 판정은 미리 분류해 둔 목록(cities.js 의 NEON_SIGHT_TYPES) + 이 기기에 저장한 분류 → 매번 느린 분류를 하지 않음 */
+const ST = (() => {   // cities.js 의 압축 목록 풀기
+  const c = {}, src = window.NEON_SIGHT_CAT || {};
+  Object.entries(src).forEach(([cat, str]) => { let p = 0; str.split(',').forEach(d => { p += parseInt(d, 36); c['Q' + p] = cat; }); });
+  // 명소가 아닌 대표 종류 (아파트·사무용 건물·호텔·학교·병원·역·공항·식당·사람·목록 문서 등)
+  c.Q132510 = 'market';   // 시장 (광장시장 등)
+  return {c, bad: 'Q13402009 Q1021645 Q11755880 Q27686 Q3918 Q3914 Q16917 Q55488 Q928830 Q494829 Q1248784 Q11707 Q5 Q4167410 Q13406463 Q56061 Q1190554'.split(' ')};
+})();
+const ST_BAD = new Set(ST.bad);
+const stCache = (() => { const s = store.get('stypes', null); return s && s.c ? s : {c: {}, bad: []}; })();
+const stBad = new Set(stCache.bad);
+const typeCat = t => ST.c[t] || stCache.c[t] || '';
+const typeBad = t => ST_BAD.has(t) || stBad.has(t);
+const typeKnown = t => !!typeCat(t) || typeBad(t) || (stCache.none || []).includes(t);
+const CAT_ICON = {fun: '🎡', aqua: '🐠', zoo: '🦁', museum: '🏛️', art: '🖼️', palace: '🏯', castle: '🏰', shrine: '⛩️', temple: '🛕', mosque: '🕌', church: '⛪',
+  tower: '🗼', bridge: '🌉', market: '🛍️', shop: '🛍️', theatre: '🎭', stadium: '🏟️', fountain: '⛲', falls: '💧', cave: '🕳️', beach: '🏖️', island: '🏝️',
+  mountain: '⛰️', lake: '🏞️', garden: '🌷', park: '🌳', oldtown: '🏘️', square: '🧭', monument: '🗿', ruins: '🏺', heritage: '🌐', pin: '📍'};
+const CAT_ORDER = Object.keys(CAT_ICON);
+const OK_ROOTS = {Q570116: 'pin', Q4989906: 'monument', Q839954: 'ruins', Q33506: 'museum', Q207694: 'art', Q16970: 'church', Q44539: 'temple', Q5393308: 'temple', Q845945: 'shrine',
+  Q32815: 'mosque', Q24398318: 'church', Q16560: 'palace', Q23413: 'castle', Q17715832: 'castle', Q57821: 'castle', Q12518: 'tower', Q11303: 'tower', Q2319498: 'pin', Q12280: 'bridge',
+  Q8502: 'mountain', Q23397: 'lake', Q4022: 'lake', Q40080: 'beach', Q22698: 'park', Q1107656: 'garden', Q34038: 'falls', Q23442: 'island', Q174782: 'square', Q9259: 'heritage',
+  Q46169: 'park', Q35509: 'cave', Q8072: 'mountain', Q150784: 'mountain', Q15243209: 'oldtown', Q39715: 'tower', Q194195: 'fun', Q2281788: 'aqua', Q43501: 'zoo', Q330284: 'market',
+  Q11315: 'shop', Q24354: 'theatre', Q153562: 'theatre', Q483453: 'fountain', Q483110: 'stadium', Q1060829: 'theatre'};
+const BAD_ROOTS = 'Q56061 Q1190554 Q4167410 Q3918 Q55488 Q1248784 Q16917 Q3914 Q27686 Q13406463 Q5 Q13402009 Q928830 Q719456 Q11707 Q1021645 Q1497364';
+const NEIGHBOURHOOD = new Set(['Q123705', 'Q188509', 'Q2983893']);   // 동네·교외·지구
+const NOT_SIGHT_NAME = /(university|college|(high|middle|elementary) school|police|hospital|대학교|학교|경찰서|소방서|우체국|병원|(^|\s)\S+역$|터미널|테러|해전|전투|참사)/i;
+async function sparqlPost(q, ms){
+  return (await getJSON('https://query.wikidata.org/sparql', ms, {method: 'POST', body: new URLSearchParams({format: 'json', query: q})})).results.bindings;
+}
+// 처음 보는 장소 종류를 분류해서 이 기기에 저장 (뒤에서 조용히)
+let classifying = null;
+async function classifyTypes(types){
+  const need = [...new Set(types)].filter(t => !typeKnown(t)).slice(0, 150);
+  if(!need.length) return false;
+  const tv = need.map(t => 'wd:' + t).join(' ');
+  const okv = Object.keys(OK_ROOTS).map(x => 'wd:' + x).join(' '), badv = BAD_ROOTS.split(' ').map(x => 'wd:' + x).join(' ');
+  const [g, b] = await Promise.all([
+    sparqlPost(`SELECT DISTINCT ?t ?root WHERE { VALUES ?t { ${tv} } VALUES ?root { ${okv} } ?t wdt:P279* ?root. }`, 40000),
+    sparqlPost(`SELECT DISTINCT ?t WHERE { VALUES ?t { ${tv} } VALUES ?root { ${badv} } ?t wdt:P279* ?root. }`, 40000)
+  ]);
+  const cats = {};
+  g.forEach(x => { const t = x.t.value.split('/').pop(), c = OK_ROOTS[x.root.value.split('/').pop()]; (cats[t] = cats[t] || []).push(c); });
+  Object.entries(cats).forEach(([t, cs]) => { stCache.c[t] = cs.sort((a, b) => CAT_ORDER.indexOf(a) - CAT_ORDER.indexOf(b))[0]; });
+  b.forEach(x => { const t = x.t.value.split('/').pop(); if(!stCache.bad.includes(t)){ stCache.bad.push(t); stBad.add(t); } });
+  stCache.none = [...new Set([...(stCache.none || []), ...need.filter(t => !cats[t] && !stBad.has(t))])].slice(-4000);
+  const keys = Object.keys(stCache.c); if(keys.length > 4000) keys.slice(0, keys.length - 4000).forEach(k => delete stCache.c[k]);
+  store.set('stypes', stCache);
+  return true;
+}
+// 반경 안 명소 (인기순). 반환: [{id,name,desc,lat,lon,km,sl,file,cat}]
+async function sightsAround(lat, lon, radiusKm, opt = {}){
+  const r = Math.max(0.5, Math.min(25, radiusKm));
+  const la = +lat.toFixed(3), lo = +lon.toFixed(3);   // 개인정보: 약 100m 단위로만 보냄
+  const ck = LANG + ':' + la.toFixed(3) + ',' + lo.toFixed(3) + ':' + r.toFixed(1) + (opt.near ? 'n' : '');
+  const hit = !opt.fresh && cacheGet('sights2', ck); if(hit) return hit;
+  const rows = await sparqlPost(`SELECT ?item ?itemLabel ?itemDescription ?sl ?dist ?loc ?img ?type ?her WHERE {
+    SERVICE wikibase:around { ?item wdt:P625 ?loc. bd:serviceParam wikibase:center "Point(${lo} ${la})"^^geo:wktLiteral; wikibase:radius "${r.toFixed(2)}"; wikibase:distance ?dist. }
+    ?item wikibase:sitelinks ?sl. FILTER(?sl >= 1)
+    ?item wdt:P31 ?type.
+    OPTIONAL { ?item wdt:P18 ?img. } OPTIONAL { ?item wdt:P1435 ?her. }
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 3000`, opt.ms || 30000);
+  const items = {};
+  rows.forEach(b => {
+    const id = b.item.value.split('/').pop();
+    let it = items[id];
+    if(!it){
+      const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
+      it = items[id] = {id, name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '', sl: +b.sl.value,
+        km: +(+b.dist.value).toFixed(1), lon: +m[1], lat: +m[2], file: '', her: false, types: []};
+    }
+    if(b.type){ const t = b.type.value.split('/').pop(); if(!it.types.includes(t)) it.types.push(t); }
+    if(b.img && !it.file){ const f = decodeURIComponent(b.img.value.split('/').pop()); if(!/\.(svg|png|gif|tiff?)$/i.test(f)) it.file = f; }
+    if(b.her) it.her = true;
+  });
+  const all = Object.values(items);
+  const pick = () => {
+    const seenN = new Set();
+    return all.filter(it => {
+      if(!it.name || /^Q\d+$/.test(it.name) || it.name.includes(':') || NOT_SIGHT_NAME.test(it.name) || NOT_SIGHT_NAME.test(it.desc)) return false;
+      const cats = it.types.map(typeCat).filter(Boolean), bad = it.types.some(typeBad);
+      if(!cats.length && it.sl >= 8 && it.types.some(t => NEIGHBOURHOOD.has(t))) cats.push('oldtown');   // 북촌 한옥마을·몽마르트르처럼 이름난 동네
+      if(bad && !it.her && it.sl < 15) return false;   // 아파트·사무용 건물 등 (63빌딩처럼 아주 유명하면 남김)
+      if(!cats.length && !it.her) return false;
+      const key = it.name.toLowerCase(); if(seenN.has(key)) return false; seenN.add(key);
+      it.cat = cats.sort((a, b) => CAT_ORDER.indexOf(a) - CAT_ORDER.indexOf(b))[0] || 'heritage';
+      return true;
+    }).map(it => ({...it, score: it.sl + (it.file ? 3 : 0) + (it.her ? 4 : 0) + (opt.near ? 30 * Math.max(0, 1 - it.km / r) : 0)}))   // 지도·내 위치 기준이면 가까울수록 위로
+      .sort((a, b) => b.score - a.score || a.km - b.km).slice(0, 400);
+  };
+  let list = pick();
+  // 처음 보는 종류가 있으면 분류 후 다시 고름 (분류는 이 기기에 저장되어 다음부터 빠름)
+  const unknown = all.filter(it => it.sl >= 3).flatMap(it => it.types).filter(t => !typeKnown(t));
+  if(unknown.length && opt.onMore){
+    (classifying = classifyTypes(unknown)).then(ch => { if(ch){ const l2 = pick(); if(l2.length !== list.length){ cacheSet('sights2', ck, l2, 30); opt.onMore(l2); } } }).catch(() => {});
+  }
+  if(list.length) cacheSet('sights2', ck, list, 30);
   return list;
 }
 
@@ -982,14 +1083,12 @@ async function explore(city){
   $('tipsLink').hidden = true;
   renderMainMap([]);
 
-  // ① 주변 명소
-  discoverLandmarks(here.lat, here.lon).then(list => {
-    if(token !== exploreToken) return;
-    sights = list;
-    renderNear(list);
-    renderMainMap(list);
-    // 도시 사진이 10장보다 적거나 흐린 사진이 빠지면 주변 명소 사진(품질 확인)으로 채움
-    if(list.length) offerSights(list);
+  // ① 주변 명소 (도시 반경 · 인기순 · 최대 120곳)
+  loadCityNear(city, here).then(list => {
+    if(token !== exploreToken || !list) return;
+    sights = list.filter(x => x.file);
+    // 도시 사진이 모자라거나 흐린 사진이 빠지면 주변 명소 사진(품질 확인)으로 채움
+    if(sights.length) offerSights(sights);
     else if(!city) $('landmark').textContent = t('nearNone');
   }).catch(e => {
     if(token !== exploreToken) return;
@@ -1029,22 +1128,145 @@ async function explore(city){
   }
 }
 
-function renderNear(list){
-  if(!list.length){ $('nearList').innerHTML = '<li class="muted">' + esc(t('nearNone')) + '</li>'; return; }
-  $('nearList').innerHTML = list.slice(0, 6).map((x, i) =>
-    `<li data-i="${i}" tabindex="0"><span class="n">${i + 1}</span><img loading="lazy" alt="" src="${esc(thumbOf(x.file, 160))}">` +
-    `<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${x.km}km</small></div></li>`).join('');
+/* 주변 명소 화면: 도시 기준 → 지도를 움직이면 그 지역 → '내 주변 명소'(동의 후) */
+const NEAR = {mode: 'city', list: [], shown: 12, center: null, token: 0, label: ''};
+const NEAR_STEP = 12;
+const kmBetween = (a, b) => km(a, b);
+function nearModeText(){
+  const n = NEAR.list.length;
+  const base = NEAR.mode === 'me' ? t('nearModeMe') : NEAR.mode === 'area' ? t('nearModeArea') : t('nearModeCity', {city: NEAR.label || ''});
+  return base + (n ? ' · ' + t('nearCount', {n}) : '');
 }
+function setNearStatus(txt){ $('nearMode').textContent = txt; $('nearReset').hidden = NEAR.mode === 'city'; }
+function renderNear(list){
+  NEAR.list = list || [];
+  if(!NEAR.list.length){ $('nearList').innerHTML = '<li class="muted">' + esc(t('nearNone')) + '</li>'; $('nearMore').hidden = true; setNearStatus(nearModeText()); return; }
+  const show = NEAR.list.slice(0, NEAR.shown);
+  $('nearList').innerHTML = show.map((x, i) => {
+    const pic = x.file ? `<img loading="lazy" alt="" src="${esc(thumbOf(x.file, 160))}">` : `<span class="nico" aria-hidden="true">${CAT_ICON[x.cat] || '📍'}</span>`;
+    const d = NEAR.center ? +kmBetween(NEAR.center, x).toFixed(1) : x.km;
+    return `<li data-i="${i}" tabindex="0"><span class="n">${i + 1}</span>${pic}<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${d}km</small></div></li>`;
+  }).join('');
+  const rest = NEAR.list.length - show.length;
+  $('nearMore').hidden = rest <= 0;
+  if(rest > 0) $('nearMore').textContent = t('nearMore', {n: Math.min(rest, NEAR_STEP)}) + ' (' + show.length + '/' + NEAR.list.length + ')';
+  setNearStatus(nearModeText());
+}
+$('nearMore').addEventListener('click', () => { NEAR.shown += NEAR_STEP; renderNear(NEAR.list); renderMainMap(NEAR.list, {keepView: true}); });
 $('nearList').addEventListener('click', e => {
   const li = e.target.closest('li[data-i]'); if(!li) return;
-  const x = sights[+li.dataset.i];
+  const x = NEAR.list[+li.dataset.i]; if(!x) return;
   [...$('nearList').children].forEach(c => c.classList.toggle('on', c === li));
-  if(mainMap) mainMap.flyTo({center: [x.lon, x.lat], zoom: 14});
-  const i = curPhotos.findIndex(p => p.file === x.file);
-  if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, dn: x.name, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
-  window.scrollTo({top: 0, behavior: 'smooth'});
+  if(mainMap){ NEAR.quiet = true; mainMap.flyTo({center: [x.lon, x.lat], zoom: Math.max(mainMap.getZoom(), 14)}); }
+  const pin = mainMarkers.find(m => m._nearI === +li.dataset.i); mainMarkers.forEach(m => m.getElement().classList.toggle('on', m === pin));
+  if(x.file){
+    const i = curPhotos.findIndex(p => p.file === x.file);
+    if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, dn: x.name, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
+  }
 });
 $('nearList').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.click(); });
+// 도시 기준 명소
+async function loadCityNear(city, here){
+  const tok = ++NEAR.token;
+  NEAR.mode = 'city'; NEAR.shown = NEAR_STEP; NEAR.center = {lat: here.lat, lon: here.lon};
+  NEAR.label = city ? $('cityKo').textContent : (current.name || '');
+  const radius = city ? Math.min(city.r || 10, 20) : 8;
+  const live = () => tok === NEAR.token && NEAR.mode === 'city';
+  const onMore = l => { if(live()){ renderNear(l); renderMainMap(l); } };
+  // 큰 도시(베를린·뉴욕·모스크바 등)는 도시 전체 검색이 20~40초 걸릴 때가 있어서,
+  // 중심 5km를 먼저 보여 주고 전체 결과가 오면 바꿈. 실패하면 반경을 줄여 한 번 더.
+  let done = false;
+  const quick = radius > 5 ? sightsAround(here.lat, here.lon, 5, {ms: 25000})
+    .then(l => { if(!done && l.length && live()){ renderNear(l); renderMainMap(l); } return l; }).catch(() => []) : null;
+  let list;
+  try{ list = await sightsAround(here.lat, here.lon, radius, {onMore, ms: 45000}); }
+  catch(e){
+    try{ list = await sightsAround(here.lat, here.lon, Math.max(3, radius / 2), {onMore, ms: 35000}); }
+    catch(e2){ list = quick ? await quick : []; if(!list.length) throw e2; }
+  }
+  done = true;
+  if(list.length < 5){ try{ const wide = await sightsAround(here.lat, here.lon, 25, {onMore}); const ids = new Set(list.map(x => x.id)); list = list.concat(wide.filter(x => !ids.has(x.id))); }catch(e){} }
+  if(tok !== NEAR.token) return null;
+  renderNear(list); renderMainMap(list);
+  return list;
+}
+// 지도를 움직이면 그 영역의 명소
+let areaTimer = null;
+function onMapMoved(){
+  if(!mainMap || WIDGET) return;
+  clearTimeout(areaTimer);
+  areaTimer = setTimeout(async () => {
+    const z = mainMap.getZoom();
+    if(z < 9){ setNearStatus(t('nearZoomIn')); return; }
+    const c = mainMap.getCenter(), b = mainMap.getBounds();
+    const r = Math.min(25, kmBetween({lat: c.lat, lon: c.lng}, {lat: b.getNorth(), lon: b.getEast()}));
+    const tok = ++NEAR.token;
+    NEAR.mode = 'area'; NEAR.center = {lat: c.lat, lon: c.lng}; NEAR.shown = 20;
+    setNearStatus(t('nearSearching'));
+    const inView = l => l.filter(x => b.contains([x.lon, x.lat]));
+    try{
+      const more = l => { if(tok === NEAR.token){ renderNear(inView(l)); renderMainMap(inView(l), {keepView: true}); } };
+      const list = inView(await sightsAround(c.lat, c.lng, r, {near: true, onMore: more}).catch(() => tok === NEAR.token ? sightsAround(c.lat, c.lng, Math.max(2, r / 2), {near: true, onMore: more}) : []));
+      if(tok !== NEAR.token) return;
+      renderNear(list); renderMainMap(list, {keepView: true});
+    }catch(e){ if(tok === NEAR.token) setNearStatus(t('nearFail', {e: e.message})); }
+  }, 700);
+}
+$('nearReset').addEventListener('click', () => {
+  NEAR.token++; NEAR.mode = 'city'; NEAR.meMoved = false;
+  if(meMarker){ meMarker.remove(); meMarker = null; }
+  loadCityNear(matchCity(current), {lat: current.lat, lon: current.lon});
+});
+/* 위치 정보: 먼저 우리 화면에서 동의를 묻고(필수), 동의하면 브라우저에 위치를 요청 */
+let geoResolve = null, meMarker = null;
+function askGeoConsent(){
+  if(store.get('geoOk', false)) return Promise.resolve(true);
+  return new Promise(res => {
+    geoResolve = res; WK.focus = document.activeElement;
+    $('geoRemember').checked = false; $('geoAsk').hidden = false;
+    setTimeout(() => $('geoYes').focus({preventScroll: true}), 30);
+  });
+}
+function closeGeo(ok){
+  $('geoAsk').hidden = true;
+  if(ok && $('geoRemember').checked) store.set('geoOk', true);
+  const r = geoResolve; geoResolve = null; if(r) r(ok);
+  if(WK.focus && WK.focus.focus) WK.focus.focus({preventScroll: true});
+}
+$('geoYes').onclick = () => closeGeo(true);
+$('geoNo').onclick = () => closeGeo(false);
+$('geoAsk').addEventListener('click', e => { if(e.target === $('geoAsk')) closeGeo(false); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !$('geoAsk').hidden) closeGeo(false); });
+async function getMyPosition(){
+  if(!navigator.geolocation){ toast(t('geoUnsupported')); return null; }
+  if(!window.isSecureContext){ toast(t('geoInsecure')); return null; }
+  if(!(await askGeoConsent())){ toast(t('geoDeclined')); return null; }
+  toast(t('geoFinding'));
+  return new Promise(res => navigator.geolocation.getCurrentPosition(
+    p => res({lat: p.coords.latitude, lon: p.coords.longitude}),
+    err => { toast(err.code === 1 ? t('geoDenied') : t('geoFail')); res(null); },
+    {enableHighAccuracy: false, timeout: 10000, maximumAge: 600000}));
+}
+$('nearMe').addEventListener('click', async () => {
+  const me = await getMyPosition(); if(!me) return;
+  const tok = ++NEAR.token;
+  NEAR.mode = 'me'; NEAR.meMoved = false; NEAR.center = me; NEAR.shown = 20;
+  setNearStatus(t('nearSearching'));
+  if(mainMap){
+    if(meMarker) meMarker.remove();
+    meMarker = new maplibregl.Marker({element: pinEl('me mine', '', t('nearModeMe'))}).setLngLat([me.lon, me.lat]).addTo(mainMap);
+    NEAR.quiet = true; mainMap.flyTo({center: [me.lon, me.lat], zoom: 14});
+  }
+  $('mainMap').scrollIntoView({behavior: 'smooth', block: 'center'});
+  try{
+    const more = l => { if(tok === NEAR.token){ renderNear(l); renderMainMap(l, {keepView: true}); } };
+    const list = await sightsAround(me.lat, me.lon, 3, {near: true, onMore: more}).catch(() => sightsAround(me.lat, me.lon, 2, {near: true, onMore: more}));
+    if(tok !== NEAR.token) return;
+    let l = list;
+    if(l.length < 5){ try{ l = await sightsAround(me.lat, me.lon, 10, {near: true}); }catch(e){} }
+    renderNear(l); renderMainMap(l, {keepView: true});
+  }catch(e){ if(tok === NEAR.token) setNearStatus(t('nearFail', {e: e.message})); }
+});
 
 let tipsData = null, tipKey = 'See';
 function renderTips(tp){
@@ -1603,31 +1825,39 @@ const pinEl = (cls, text, title) => { const d = document.createElement('div'); d
 
 // 메인 화면 지도: 지금 위치 + 주변 명소 번호 핀
 let mainMap = null, mainMarkers = [];
-let mainMapList = [], mainMapSeen = false;
+let mainMapList = [], mainMapSeen = false, mainMapOpt = {};
 // 메인 지도는 화면에 가까워졌을 때 처음 만들어요
 if(!WIDGET && 'IntersectionObserver' in window){
-  const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList); } }, {rootMargin: '400px'});
+  const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList, mainMapOpt); } }, {rootMargin: '400px'});
   io.observe($('mainMap'));
 } else mainMapSeen = true;
-function renderMainMap(list){
+function renderMainMap(list, opt = {}){
   if(WIDGET) return;   // 위젯 모드에선 지도를 만들지 않아 가볍게
-  mainMapList = list;
+  mainMapList = list; mainMapOpt = opt;
   if(!mainMapSeen) return;
   if(typeof maplibregl === 'undefined'){
-    loadMapLib().then(() => renderMainMap(mainMapList), () => makeMap($('mainMap'), current.lat, current.lon, 12));
+    loadMapLib().then(() => renderMainMap(mainMapList, mainMapOpt), () => makeMap($('mainMap'), current.lat, current.lon, 12));
     return;
   }
-  if(!mainMap){ mainMap = makeMap($('mainMap'), current.lat, current.lon, 12); if(!mainMap) return; }
+  if(!mainMap){
+    mainMap = makeMap($('mainMap'), current.lat, current.lon, 12); if(!mainMap) return;
+    // 사람이 직접 움직였을 때만 그 지역 명소를 다시 찾음 (자동 이동·목록 클릭 이동은 제외)
+    let userMove = false;
+    mainMap.on('movestart', e => { userMove = !!(e && e.originalEvent); });
+    mainMap.on('moveend', () => { if(userMove){ userMove = false; onMapMoved(); } });
+  }
   mainMarkers.forEach(m => m.remove()); mainMarkers = [];
-  mainMarkers.push(new maplibregl.Marker({element: pinEl('me', '', t('meHere'))}).setLngLat([current.lon, current.lat]).addTo(mainMap));
+  if(NEAR.mode !== 'me') mainMarkers.push(new maplibregl.Marker({element: pinEl('me', '', t('meHere'))}).setLngLat([current.lon, current.lat]).addTo(mainMap));
   const pts = [[current.lon, current.lat]];
-  list.slice(0, 6).forEach((x, i) => {
+  list.slice(0, Math.min(NEAR.shown, 60)).forEach((x, i) => {
     if(!isFinite(x.lat)) return;
-    const el = pinEl('', i + 1, x.name);
-    el.onclick = () => { const li = $('nearList').querySelector(`li[data-i="${i}"]`); if(li) li.click(); };
-    mainMarkers.push(new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap));
-    pts.push([x.lon, x.lat]);
+    const el = pinEl(i >= 12 ? 'sm' : '', i + 1, x.name);
+    el.onclick = () => { const li = $('nearList').querySelector(`li[data-i="${i}"]`); if(li){ li.click(); li.scrollIntoView({block: 'nearest', behavior: 'smooth'}); } };
+    const mk = new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap); mk._nearI = i;
+    mainMarkers.push(mk);
+    if(i < 12) pts.push([x.lon, x.lat]);
   });
+  if(opt.keepView) return;
   if(pts.length > 1){
     const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
     mainMap.fitBounds(b, {padding: 40, maxZoom: 14, duration: 600});
@@ -1862,15 +2092,9 @@ $('history').addEventListener('click', e => {
 $('q').addEventListener('input', () => { if(!$('q').value.trim()){ $('results').innerHTML = ''; } renderHistory(); });
 new MutationObserver(renderHistory).observe($('results'), {childList: true});
 
-$('gpsBtn').onclick = () => {
-  if(!navigator.geolocation){ toast(t('geoUnsupported')); return; }
-  if(!window.isSecureContext){ toast(t('geoInsecure')); return; }
-  toast(t('geoFinding'));
-  navigator.geolocation.getCurrentPosition(
-    pos => setPick(pos.coords.latitude, pos.coords.longitude),
-    err => toast(err.code === 1 ? t('geoDenied') : t('geoFail')),
-    {enableHighAccuracy: false, timeout: 10000, maximumAge: 600000}
-  );
+$('gpsBtn').onclick = async () => {
+  const me = await getMyPosition();   // 동의 문구 → 브라우저 허용 → 위치
+  if(me) setPick(me.lat, me.lon);
 };
 
 async function setPick(lat, lon, name){

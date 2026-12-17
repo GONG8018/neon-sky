@@ -773,3 +773,33 @@ html[data-theme="light"] .wdi svg,html[data-theme="light"] .whc .wi svg,html[dat
 html.widget .phctl{display:none!important}
 html.widget .where{background:none;border-color:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0;width:auto}
 @media (max-width:560px){.where{padding:14px 16px 16px}}
+
+/* ═════════ 주변 명소: 내 주변 · 지도 영역 · 더 보기 ═════════ */
+.nearbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 12px}
+.nearme{gap:6px}
+.nearme span[aria-hidden]{color:var(--accent);font-size:16px}
+.nearmode{font-size:13px;color:var(--sub);font-weight:600}
+.nearside{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nearside .nearlist{max-height:520px;overflow:auto;padding-inline-end:4px;scrollbar-width:thin}
+.nearmore{align-self:stretch;justify-content:center}
+.nearlist .nico{width:58px;height:58px;border-radius:10px;display:grid;place-items:center;font-size:26px;background:var(--glass-2);border:1px solid var(--edge)}
+.mapbox{position:relative}
+.maphint{position:absolute;left:10px;bottom:10px;z-index:2;pointer-events:none;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;
+  background:rgba(12,14,22,.7);color:#fff;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.npin.sm{width:20px;height:20px;font-size:10px;opacity:.85}
+.npin.on{transform:scale(1.35);z-index:3;box-shadow:0 0 0 3px #fff,0 4px 14px rgba(0,0,0,.5)}
+.npin.mine{background:#2f80ff;border-color:#fff;box-shadow:0 0 0 6px rgba(47,128,255,.25)}
+/* 위치 동의 창 */
+.geosheet{max-width:460px;text-align:center;padding:26px 24px calc(22px + env(safe-area-inset-bottom))}
+.geosheet h2{margin:8px 0 10px;font-size:20px}
+.geosheet p{margin:0 0 10px;line-height:1.6;color:var(--ink)}
+.geosheet .fine{color:var(--sub)}
+.geoico{width:56px;height:56px;margin:0 auto;border-radius:50%;display:grid;place-items:center;font-size:28px;color:#fff;background:linear-gradient(135deg,#2f80ff,var(--accent))}
+.geochk{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--sub);margin:4px 0 16px;cursor:pointer}
+.geochk input{width:18px;height:18px}
+.geobtns{display:flex;gap:10px}
+.geobtns .btn{flex:1;min-height:46px;justify-content:center}
+html[data-theme="light"] .maphint{background:rgba(255,255,255,.85);color:var(--ink)}
+html[data-theme="light"] .nearlist .nico{background:rgba(21,24,35,.04)}
+html.widget .nearbar{display:none}
+#geoAsk{z-index:70}   /* 지역 변경 창 위에서도 보이게 */

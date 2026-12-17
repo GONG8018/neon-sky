@@ -162,9 +162,17 @@
   <!-- 주변 명소 + 지도 -->
   <section class="card near-card">
     <div class="chead"><h2 data-i18n="nearby">주변 명소</h2><span class="muted" id="nearSrc" data-i18n="nearSrc">위키데이터 · 전 세계 인지도 순</span></div>
+    <div class="nearbar">
+      <button type="button" class="btn ghost sm nearme" id="nearMe"><span aria-hidden="true">◎</span> <span data-i18n="nearMe">내 주변 명소</span></button>
+      <span class="nearmode" id="nearMode" aria-live="polite"></span>
+      <button type="button" class="linkbtn" id="nearReset" hidden data-i18n="nearReset">도시 기준으로 돌아가기</button>
+    </div>
     <div class="nearwrap">
-      <div class="mapbox"><div id="mainMap" class="map"></div></div>
-      <ol class="nearlist" id="nearList"><li class="muted" data-i18n="findingNear">주변 명소를 찾는 중…</li></ol>
+      <div class="mapbox"><div id="mainMap" class="map"></div><span class="maphint" id="mapHint" data-i18n="nearHint">지도를 움직이면 그 지역 명소를 찾아요</span></div>
+      <div class="nearside">
+        <ol class="nearlist" id="nearList"><li class="muted" data-i18n="findingNear">주변 명소를 찾는 중…</li></ol>
+        <button type="button" class="btn ghost sm nearmore" id="nearMore" hidden></button>
+      </div>
     </div>
   </section>
 
@@ -189,6 +197,21 @@
   <p id="footWx"></p>
   <p id="footCr"></p>
 </footer>
+
+<!-- ───── 위치 정보 제공 동의 ───── -->
+<div class="sheet-bg" id="geoAsk" hidden>
+  <div class="sheet geosheet" role="dialog" aria-modal="true" aria-labelledby="geoTitle" aria-describedby="geoBody">
+    <div class="geoico" aria-hidden="true">◎</div>
+    <h2 id="geoTitle" data-i18n="geoTitle">위치 정보를 사용해도 될까요?</h2>
+    <p id="geoBody" data-i18n="geoBody">내 주변 명소를 찾으려면 지금 위치가 필요해요. 위치는 지도를 옮기고 명소를 찾는 데에만 쓰고, 이 기기에 저장하거나 다른 사람에게 보내지 않아요.</p>
+    <p class="fine" data-i18n="geoNote">명소 검색을 위해 약 100m 단위로 줄인 좌표만 위키데이터에 보내요. 동의하면 브라우저가 한 번 더 허용 여부를 물어볼 수 있어요.</p>
+    <label class="geochk"><input type="checkbox" id="geoRemember"> <span data-i18n="geoRemember">다음부터 묻지 않기</span></label>
+    <div class="geobtns">
+      <button type="button" class="btn ghost" id="geoNo" data-i18n="geoNo">동의하지 않음</button>
+      <button type="button" class="btn solid" id="geoYes" data-i18n="geoYes">동의하고 위치 찾기</button>
+    </div>
+  </div>
+</div>
 
 <!-- ───── 7일 자세히 보기 ───── -->
 <div class="sheet-bg" id="weekBg" hidden>
