@@ -803,3 +803,15 @@ html[data-theme="light"] .maphint{background:rgba(255,255,255,.85);color:var(--i
 html[data-theme="light"] .nearlist .nico{background:rgba(21,24,35,.04)}
 html.widget .nearbar{display:none}
 #geoAsk{z-index:70}   /* 지역 변경 창 위에서도 보이게 */
+
+/* 아이콘 설명 말풍선 */
+#tipBox{position:fixed;left:0;top:0;z-index:600;max-width:min(260px,calc(100vw - 16px));padding:8px 12px;border-radius:10px;background:#fff;color:#151823;font:600 14px/1.35 var(--sans);box-shadow:0 6px 22px rgba(0,0,0,.4);pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s}
+#tipBox.show{opacity:1;visibility:visible}
+#tipBox::after{content:'';position:absolute;left:var(--ax,50%);bottom:-5px;width:10px;height:10px;margin-left:-5px;background:inherit;transform:rotate(45deg)}
+#tipBox.below::after{bottom:auto;top:-5px}
+html[data-theme="light"] #tipBox{background:#151823;color:#fff}
+[data-tip]{cursor:help}
+.wday [data-tip]{cursor:inherit}
+/* 얇은 미세먼지 막대도 쉽게 가리킬 수 있게 감지 범위만 넓힘 */
+.hc .hb,.whc > i{position:relative}
+.hc .hb::after,.whc > i::after{content:'';position:absolute;inset:-7px -8px -9px}

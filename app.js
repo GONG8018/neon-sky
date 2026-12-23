@@ -1276,6 +1276,8 @@ function nearVisible(v){
     const o = cells.get(k); if(!o || o.sc < sc) cells.set(k, {x, sc});
   }
   [...cells.values()].sort((a, b) => b.sc - a.sc).forEach(o => { const n = o.x.name.toLowerCase(); if(!names.has(n)){ names.add(n); out.push(o.x); } });
+  // 번역 한도를 다 써서 설정 언어 이름을 못 만든 곳은, 덜 유명하면 뺌 (남는 곳이 12곳 이상일 때만)
+  if(Date.now() < mtOff){ const good = out.filter(x => x.sl >= 15 || nearName(x).ok); if(good.length >= 12) return good.slice(0, nearMax(v.z)); }
   return out.slice(0, nearMax(v.z));
 }
 // 종류별 대표 항목: 장소 종류 이름이 그 언어로 없을 때 대신 쓰는 큰 분류 (교회·박물관·공원…)
@@ -1310,7 +1312,7 @@ function localizeNear(){
       armTranslator();
       for(let i = 0; i < names.length && LANG === lg && Date.now() >= mtOff; i += 8){ await translateAll(names.slice(i, i + 8), 'en'); if(LANG === lg) paintNear(); }
     }
-  })().catch(() => {}).finally(() => { nearLocP = null; nearPend = false; paintNear(); if(nearLocAgain){ nearLocAgain = false; localizeNear(); } else harvestMap(); });
+  })().catch(() => {}).finally(() => { nearLocP = null; nearPend = false; if(Date.now() < mtOff) NEAR.list = tileSpec(viewNow().z) ? nearVisible(viewNow()) : []; paintNear(); if(nearLocAgain){ nearLocAgain = false; localizeNear(); } else harvestMap(); });
 }
 const typeAsked = new Set();
 function paintNear(){
@@ -1703,6 +1705,10 @@ function setPM(id, v, gi, maxes, scaleMax){
   m.style.background = `linear-gradient(90deg,var(--g1) 0,var(--g1) ${p(maxes[0] * .8)},var(--g2) ${p(maxes[0] * 1.2)},var(--g2) ${p(maxes[1] * .9)},var(--g3) ${p(maxes[1] * 1.1)},var(--g3) ${p(maxes[2] * .92)},var(--g4) ${p(maxes[2] * 1.08)},var(--g4) 100%)`;
   m.querySelector('i').style.left = p(v || 0);
 }
+// 아이콘 설명(말풍선)용 속성: 마우스를 올리거나 누르면 보이고, 화면 낭독기도 같은 글을 읽음
+const tipAttr = s => ` data-tip="${esc(s)}" role="img" aria-label="${esc(s)}"`;
+const popTip = v => tipAttr(t('popTip') + ' ' + num(v) + '%'), humTip = v => tipAttr(t('humidity') + ' ' + num(v) + '%');
+const dustTip = g => tipAttr(t('dust') + ' ' + (g < 0 ? '--' : grade(g)));
 const CELL = 72;
 function renderHourly(w, a, i0){
   const H = w.hourly, A = a.hourly;
@@ -1716,12 +1722,12 @@ function renderHourly(w, a, i0){
     const gi = ai === undefined ? -1 : Math.max(gradeIdx(A.pm10[ai], PM10_MAX), gradeIdx(A.pm2_5[ai], PM25_MAX));
     temps.push(H.temperature_2m[i]);
     cells.push(
-      `<div class="hc${i === i0 ? ' nowc' : ''}" title="${esc(txt)}${gi >= 0 ? ' · ' + esc(t('dust')) + ' ' + grade(gi) : ''}">` +
+      `<div class="hc${i === i0 ? ' nowc' : ''}">` +
       `<div class="hd">${hr === 0 && i !== i0 ? esc(t('tomorrow')) : ''}</div><div class="ht">${i === i0 ? esc(t('now')) : fmtHour(hr)}</div>` +
-      `<div class="hi">${icon(kind, H.is_day ? H.is_day[i] : 1)}</div><div class="gap"></div>` +
-      `<div class="hp">☂ ${num((H.precipitation_probability || [])[i])}%</div>` +
-      `<div class="hh">💧 ${num((H.relative_humidity_2m || [])[i])}%</div>` +
-      `<div class="hb" style="--c:${gColor(gi)}"></div></div>`);
+      `<div class="hi"${tipAttr(txt)}>${icon(kind, H.is_day ? H.is_day[i] : 1)}</div><div class="gap"></div>` +
+      `<div class="hp"${popTip((H.precipitation_probability || [])[i])}>☂ ${num((H.precipitation_probability || [])[i])}%</div>` +
+      `<div class="hh"${humTip((H.relative_humidity_2m || [])[i])}>💧 ${num((H.relative_humidity_2m || [])[i])}%</div>` +
+      `<div class="hb" style="--c:${gColor(gi)}"${dustTip(gi)}></div></div>`);
   }
   $('hcells').innerHTML = cells.join('');
   drawTempLine(temps);
@@ -1755,6 +1761,32 @@ function drawTempLine(raw){
 }
 $('hPrev').onclick = () => $('hscroll').scrollBy({left: -CELL * 4, behavior: 'smooth'});
 $('hNext').onclick = () => $('hscroll').scrollBy({left: CELL * 4, behavior: 'smooth'});
+
+/* 아이콘 설명 말풍선: PC는 마우스를 올리면, 휴대폰은 누르면(3초) 표시 */
+(() => {
+  const box = document.createElement('div'); box.id = 'tipBox'; box.setAttribute('aria-hidden', 'true'); document.body.appendChild(box);
+  let cur = null, tm = 0;
+  const hide = () => { clearTimeout(tm); cur = null; box.classList.remove('show'); };
+  const show = el => {
+    clearTimeout(tm); cur = el; box.textContent = el.dataset.tip;
+    const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), W = document.documentElement.clientWidth;
+    const x = Math.max(8, Math.min(W - b.width - 8, r.left + r.width / 2 - b.width / 2)), up = r.top - b.height - 9 > 8;
+    box.style.left = x + 'px'; box.style.top = (up ? r.top - b.height - 9 : r.bottom + 9) + 'px';
+    box.classList.toggle('below', !up); box.style.setProperty('--ax', Math.max(12, Math.min(b.width - 12, r.left + r.width / 2 - x)) + 'px');
+    box.classList.add('show');
+  };
+  const at = e => e.target.closest && e.target.closest('[data-tip]');
+  document.addEventListener('pointerover', e => { if(e.pointerType !== 'mouse') return; const el = at(e); if(el){ if(el !== cur) show(el); } else if(cur) hide(); });
+  document.documentElement.addEventListener('pointerleave', hide);
+  document.addEventListener('click', e => {
+    const el = at(e); if(matchMedia('(hover: hover)').matches) return;
+    if(!el || el === cur) return hide();
+    show(el); tm = setTimeout(hide, 3000);
+  });
+  addEventListener('scroll', hide, {passive: true, capture: true});
+  addEventListener('resize', hide);
+  document.addEventListener('keydown', e => { if(e.key === 'Escape') hide(); });
+})();
 
 /* ───────── 7일 자세히 보기 (시간별 예보 · 미세먼지 · 습도의 '자세히 보기') ─────────
    날씨는 Open-Meteo 7일 예보(1시간 간격), 미세먼지는 CAMS 대기질 예보(유럽 약 4일 · 세계 약 5일까지) — 예보가 없는 날은 '없음'으로 표시 */
@@ -1841,18 +1873,18 @@ function renderWeekDays(days){
     const dg = d.gDay;
     return `<li><button type="button" class="wday${d.di === WK.day ? ' on' : ''}" data-day="${d.di}" aria-pressed="${d.di === WK.day}">` +
       `<span class="wdl"><b>${esc(L.top)}</b><small>${esc(L.sub)}</small></span>` +
-      `<span class="wdi" title="${esc(txt)}">${icon(kind, 1)}</span>` +
-      `<span class="wdp" title="${esc(t('rain'))}">☂ ${num(d.popMax)}%</span>` +
+      `<span class="wdi" data-tip="${esc(txt)}">${icon(kind, 1)}</span>` +
+      `<span class="wdp" data-tip="${esc(t('popTip') + ' ' + num(d.popMax) + '%')}">☂ ${num(d.popMax)}%</span>` +
       `<span class="wdt"><small>${num(d.tmin)}°</small><span class="wbar"><i style="left:${a}%;right:${(100 - b).toFixed(1)}%"></i></span><b>${num(d.tmax)}°</b></span>` +
-      `<span class="wdd" style="--c:${gColor(dg)}" title="${esc(t('dust'))}">${dg < 0 ? '--' : esc(grade(dg))}</span>` +
-      `<span class="wdh" style="--c:${humColor(d.humAvg)}" title="${esc(t('humidity'))}">💧 ${num(d.humAvg)}%</span>` +
+      `<span class="wdd" style="--c:${gColor(dg)}" data-tip="${esc(t('dust') + ' ' + (dg < 0 ? '--' : grade(dg)))}">${dg < 0 ? '--' : esc(grade(dg))}</span>` +
+      `<span class="wdh" style="--c:${humColor(d.humAvg)}" data-tip="${esc(t('avg') + ' ' + t('humidity') + ' ' + num(d.humAvg) + '%')}">💧 ${num(d.humAvg)}%</span>` +
       `</button></li>`;
   }).join('');
 }
 function hourCells(d, nowTm){
   return d.hrs.map(h => { const [txt, kind] = wmo(h.code), now = h.tm === nowTm;
-    return `<div class="whc${now ? ' nowc' : ''}" title="${esc(txt)}"><small>${now ? esc(t('now')) : fmtHour(h.hr)}</small><span class="wi">${icon(kind, h.isDay)}</span>` +
-      `<b>${num(h.temp)}°</b><span class="hp">☂ ${num(h.pop)}%</span><span class="hh">💧 ${num(h.hum)}%</span><i style="--c:${gColor(h.g)}"></i></div>`; }).join('');
+    return `<div class="whc${now ? ' nowc' : ''}"><small>${now ? esc(t('now')) : fmtHour(h.hr)}</small><span class="wi"${tipAttr(txt)}>${icon(kind, h.isDay)}</span>` +
+      `<b>${num(h.temp)}°</b><span class="hp"${popTip(h.pop)}>☂ ${num(h.pop)}%</span><span class="hh"${humTip(h.hum)}>💧 ${num(h.hum)}%</span><i style="--c:${gColor(h.g)}"${dustTip(h.g)}></i></div>`; }).join('');
 }
 function barsHTML(d, kind, nowTm){
   const bars = d.hrs.map(h => {
