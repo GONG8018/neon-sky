@@ -31,68 +31,111 @@ const fmtTime = d => { try{ return d.toLocaleTimeString(intlLang(), {hour: '2-di
 const fmtStamp = d => { try{ return d.toLocaleString(intlLang(), {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}); }catch(e){ return d.toISOString().slice(5, 16).replace('T', ' '); } };
 
 // Wikidata 이름표(지금 언어) — 도시·랜드마크·추천 장소 이름을 그 나라 말로
-const WD_LANG = {'zh-CN': 'zh-hans', 'zh-TW': 'zh-hant', fil: 'tl'};
+// 원칙: 화면의 이름·설명은 "보고 있는 나라 말"이 아니라 "설정한 언어"로 보여 줌
+const LANG_CHAIN = {'zh-CN': ['zh-hans', 'zh-cn', 'zh'], 'zh-TW': ['zh-hant', 'zh-tw', 'zh-hk', 'zh'], fil: ['tl', 'fil'], nb: ['nb', 'no'], sr: ['sr', 'sr-ec'], pt: ['pt', 'pt-br']};
+const wdChain = () => LANG_CHAIN[LANG] || [LANG];
+const wdLangs = () => [...new Set([...wdChain(), 'mul', 'en'])].join(',');
+// 로마자를 쓰지 않는 언어의 글자 범위 [처음, 끝 다음) — 번역 결과와 지도 글자가 정말 그 언어인지 확인할 때 사용
+const SCRIPTS = {ko: [0xAC00, 0xD7A4], ja: [0x3040, 0xA000], zh: [0x4E00, 0xA000], th: [0x0E00, 0x0E80], km: [0x1780, 0x1800], lo: [0x0E80, 0x0F00], my: [0x1000, 0x10A0],
+  ar: [0x0600, 0x0700], fa: [0x0600, 0x0700], he: [0x0590, 0x0600], ru: [0x0400, 0x0500], uk: [0x0400, 0x0500], bg: [0x0400, 0x0500], mk: [0x0400, 0x0500], sr: [0x0400, 0x0500],
+  mn: [0x0400, 0x0500], el: [0x0370, 0x0400], ka: [0x10A0, 0x1100], hy: [0x0530, 0x0590]};
+const scriptOf = () => SCRIPTS[LANG.split('-')[0]] || null;   // null = 로마자 언어
+const inMyScript = s => { const r = scriptOf(); return !r || [...String(s)].some(c => { const n = c.codePointAt(0); return n >= r[0] && n < r[1]; }); };
+const isMyLang = tag => !tag || LANG === 'en' || wdChain().includes(tag) || (tag === 'mul' && !scriptOf());
+let wdMem = {}, wdMemKey = '';
 async function wdLabels(ids){
   ids = [...new Set(ids.filter(Boolean))];
-  const lang = WD_LANG[LANG] || LANG, bucket = 'wdl_' + LANG, have = store.get(bucket, {}), out = {};
+  const lg = LANG, bucket = 'wdl3_' + lg, out = {};
+  if(wdMemKey !== bucket){ wdMem = store.get(bucket, {}); wdMemKey = bucket; }
+  const have = wdMem, chain = wdChain(), order = [...chain, 'mul', 'en'];
   const need = ids.filter(q => { if(have[q]) out[q] = have[q]; return !have[q]; });
   for(let i = 0; i < need.length; i += 50){
     try{
       const d = await getJSON('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=labels|sitelinks' +
-        '&languages=' + lang + '|en&languagefallback=1&sitefilter=' + LG.wiki() + 'wiki&ids=' + need.slice(i, i + 50).join('|'), 12000);
+        '&languages=' + [...new Set(order)].join('|') + '&sitefilter=' + LG.wiki() + 'wiki&ids=' + need.slice(i, i + 50).join('|'), 12000);
       Object.entries(d.entities || {}).forEach(([q, e]) => {
-        const l = e.labels && (e.labels[lang] || e.labels.en);
+        const k = order.find(x => e.labels && e.labels[x]), l = k && e.labels[k];
         const sl = e.sitelinks && e.sitelinks[LG.wiki() + 'wiki'];
-        out[q] = have[q] = {l: l ? l.value : '', own: !!(e.labels && e.labels[lang]), w: sl ? sl.title : ''};
+        // 이름표는 없어도 그 언어 위키백과 문서가 있으면 문서 제목이 곧 그 언어 이름
+        const own = !!l && (chain.includes(k) || lg === 'en' || (k === 'mul' && !SCRIPTS[lg.split('-')[0]]));
+        const viaWiki = !own && sl ? sl.title.replace(/\s*\([^)]*\)$/, '') : '';
+        out[q] = have[q] = {l: viaWiki || (l ? l.value : ''), own: own || !!viaWiki, w: sl ? sl.title : ''};
       });
     }catch(e){}
   }
-  const ks = Object.keys(have); while(ks.length > 400) delete have[ks.shift()];
-  store.set(bucket, have);
+  if(need.length){ const ks = Object.keys(have); while(ks.length > 1200) delete have[ks.shift()]; store.set(bucket, have); }
   return out;
 }
-// 자동 번역: 캐시 → 크롬/엣지 내장 번역(PC) → MyMemory(무료, 하루 한도 있음) → 실패하면 원문
-let translatorP = {}, translatorBad = false;
+/* 자동 번역: 캐시 → 크롬/엣지 내장 번역(PC, 무제한) → MyMemory(무료, 하루 한도 있음) → 실패하면 원문
+   mtGet(원문) 이 있으면 번역 성공, 없으면 아직이거나 실패 */
+let translatorP = {}, translatorBad = false, mtOff = 0;
+const mtMem = {}, mtNo = new Set();
 const decodeEnt = s => { const d = document.createElement('textarea'); d.innerHTML = s; return d.value; };
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]);
+const mtBucket = src => 'mt_' + src + '_' + LG.mt();
+const mtCache = b => mtMem[b] ||= store.get(b, {});
+const mtGet = (s, src = 'en') => mtCache(mtBucket(src))[s] || '';
+const mtOpt = src => ({sourceLanguage: src, targetLanguage: LANG === 'zh-TW' ? 'zh-Hant' : LANG === 'zh-CN' ? 'zh' : LG.mt().split('-')[0]});
+async function deviceTranslator(src){
+  if(!('Translator' in self) || translatorBad) return null;
+  const k = mtBucket(src), opt = mtOpt(src);
+  try{
+    if(await withTimeout(Translator.availability(opt), 1500) !== 'available') return null;
+    return await withTimeout(translatorP[k] ||= Translator.create(opt), 4000);
+  }catch(e){ delete translatorP[k]; return null; }
+}
 async function translateAll(texts, from){
   const to = LG.mt(), src = from === 'ko' ? 'ko' : 'en';
   if(!texts.length || to === src || (src === 'en' && LANG === 'en')) return texts.slice();
-  const bucket = 'mt_' + src + '_' + to, cache = store.get(bucket, {}), out = texts.slice();
-  const todo = [...new Set(texts.filter(s => s && !cache[s]))];
+  const bucket = mtBucket(src), cache = mtCache(bucket), scr = scriptOf();
+  const okScript = s => !scr || [...s].some(c => { const n = c.codePointAt(0); return n >= scr[0] && n < scr[1]; });
+  const todo = [...new Set(texts.filter(s => s && !cache[s] && !mtNo.has(bucket + s)))];
   if(todo.length){
-    let tr = null;
-    try{
-      if('Translator' in self && !translatorBad){
-        const opt = {sourceLanguage: src, targetLanguage: LANG === 'zh-TW' ? 'zh-Hant' : LANG === 'zh-CN' ? 'zh' : to.split('-')[0]};
-        if(await withTimeout(Translator.availability(opt), 1500) === 'available') tr = await withTimeout(translatorP[bucket] ||= Translator.create(opt), 4000);
-      }
-    }catch(e){ tr = null; }
+    const tr = await deviceTranslator(src);
     let failed = 0;
     const one = async s => {
-      if(failed > 1) return;
-      let r = null;
-      if(tr){ try{ r = await withTimeout(tr.translate(s), 5000); }catch(e){ translatorBad = true; } }
+      let r = null, answered = false;
+      if(tr){ try{ r = await withTimeout(tr.translate(s), 5000); answered = true; }catch(e){ translatorBad = true; } }
+      if(r && !okScript(r)) r = null;
       if(!r){
+        if(failed > 1 || Date.now() < mtOff) return;
         try{
           const d = await getJSON('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(s.slice(0, 480)) + '&langpair=' + src + '|' + to, 9000);
           r = d && d.responseStatus == 200 && d.responseData && d.responseData.translatedText;
-          if(!r || /MYMEMORY WARNING|QUERY LENGTH|INVALID/i.test(r)) r = null;
-        }catch(e){ r = null; }
-        if(!r) failed++;
+          if(!r || /MYMEMORY WARNING|QUERY LENGTH|INVALID/i.test(r)){ r = null; failed++; } else answered = true;
+        }catch(e){ r = null; failed++; }
+        if(failed > 1) mtOff = Date.now() + 600000;   // 하루 한도를 다 썼거나 연결이 안 되면 10분 쉼
+        if(r && !okScript(r)) r = null;               // 영어가 그대로 돌아온 '가짜 번역'은 버림
       }
-      if(r) cache[s] = decodeEnt(stripTags(r));
+      if(r) cache[s] = decodeEnt(stripTags(r)); else if(answered) mtNo.add(bucket + s);
     };
-    for(let i = 0; i < todo.length && failed <= 1; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));   // 4개씩 동시에
-    const ks = Object.keys(cache); while(ks.length > 500) delete cache[ks.shift()];
+    for(let i = 0; i < todo.length; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));   // 4개씩 동시에
+    const ks = Object.keys(cache); while(ks.length > 1500) delete cache[ks.shift()];
     store.set(bucket, cache);
   }
   return texts.map(s => cache[s] || s);
 }
+// PC 크롬·엣지: 번역 언어팩이 아직 없으면 사용자가 화면을 한 번 누를 때 받아 둠 (무료, 그 뒤로는 기기 안에서 무제한 번역)
+let packAsked = '';
+async function armTranslator(){
+  if(LANG === 'en' || !('Translator' in self) || packAsked === LANG || (navigator.connection && navigator.connection.saveData)) return;
+  packAsked = LANG;
+  const lg = LANG, opt = mtOpt('en'), k = mtBucket('en');
+  let av = ''; try{ av = await withTimeout(Translator.availability(opt), 3000); }catch(e){}
+  if(av !== 'downloadable' && av !== 'downloading') return;
+  document.addEventListener('click', () => {
+    if(LANG !== lg) return;
+    let c; try{ c = Translator.create(opt); }catch(e){ return; }
+    c.then(tr => { translatorP[k] = Promise.resolve(tr); mtNo.clear(); mtOff = 0; if(LANG === lg){ scheduleNear(); if(tipsData) drawTips(); harvestMap(); } }, () => {});
+  }, {once: true, capture: true});
+}
 // 사진 이름: 한국어면 그대로, 다른 언어면 번역된 이름(dn)이 올 때까지 비워 둠
-const photoName = p => p.dn || (isKo() || p.mtDone ? p.name : (p.file ? '' : p.name));
+// 주변 명소 사진(p.x)은 명소 목록과 같은 이름. 설정한 언어 이름이 없으면 빈 값 → 화면에는 도시 이름을 대신 표시
+setTimeout(() => { try{ Object.keys(localStorage).filter(k => /^neon_(wdl_|stile$|sights2$|sights$)/.test(k)).forEach(k => localStorage.removeItem(k)); }catch(e){} }, 0);
+const photoName = p => p.x ? (nearName(p.x).ok ? nearName(p.x).main : '') : p.dn || (isKo() && !p.hq ? p.name : (p.file ? '' : p.name));
+const lmText = p => photoName(p) || $('cityKo').textContent;
 // 화면에 보여줄 도시 이름 (지금 언어)
-const cityLabel = c => isKo() ? c.ko : ((store.get('wdl_' + LANG, {})[c.q] || {}).l || titleCase(c.en));
+const cityLabel = c => isKo() ? c.ko : (((wdMemKey === 'wdl3_' + LANG ? wdMem : store.get('wdl3_' + LANG, {}))[c.q] || {}).l || titleCase(c.en));
 
 const stripTags = h => { const d = document.createElement('div'); d.innerHTML = String(h || ''); return (d.textContent || '').replace(/\s+/g, ' ').trim(); };
 
@@ -345,13 +388,13 @@ function setPhotos(list){
   renderTod();
   photoIdx = 0; updateNav();
   clearInterval(photoTimer);
-  if(curPhotos.length){ $('landmark').textContent = photoName(curPhotos[0]); refinePhotos(); }   // 크기 확인 후 첫 사진 표시
+  if(curPhotos.length){ $('landmark').textContent = lmText(curPhotos[0]); refinePhotos(); }   // 크기 확인 후 첫 사진 표시
   else setBackground(null);
   if(current && isFinite(current.lat)) findHQ(current.lat, current.lon, photoGen);
 }
 // 주변 명소 사진 후보 (품질 확인 후 모자란 만큼 채움)
 function offerSights(list){
-  sightPool = list.slice(0, 24).map(x => ({file: x.file, name: x.name, dn: x.name, sight: true}));
+  sightPool = list.slice(0, 24).map(x => ({file: x.file, name: x.name, x, sight: true}));
   if(!curPhotos.length){ curPhotos = sightPool.slice(0, PHOTO_TARGET); photoIdx = 0; updateNav(); }
   refinePhotos();
 }
@@ -388,13 +431,14 @@ async function findHQ(lat, lon, gen){
     }catch(e){ return; }
   }
   if(gen !== photoGen) return;
-  hqPool = list.map(x => ({file: x.file, name: x.name, dn: x.name, hq: true}));
+  hqPool = list.map(x => ({file: x.file, name: x.name, dn: LANG === 'en' ? x.name : mtGet(x.name), hq: true}));
   refinePhotos();
-  if(LANG !== 'en' && hqPool.length) translateAll(hqPool.map(x => x.name), 'en').then(tr => {
+  // 사진 제목은 기기 안 번역(무제한)이 될 때만 번역하고, 아니면 도시 이름으로 표시 (무료 번역 한도는 명소 이름에 먼저 씀)
+  if(LANG !== 'en' && hqPool.length) deviceTranslator('en').then(d => { if(!d) return; return translateAll(hqPool.map(x => x.name), 'en').then(tr => {
     if(gen !== photoGen) return;
-    hqPool.forEach((x, i) => { x.dn = tr[i]; const c = curPhotos.find(p => p.file === x.file); if(c) c.dn = tr[i]; });
-    if(curPhotos[photoIdx] && curPhotos[photoIdx].hq) $('landmark').textContent = photoName(curPhotos[photoIdx]);
-  }).catch(() => {});
+    hqPool.forEach(x => { x.dn = mtGet(x.name); const c = curPhotos.find(p => p.file === x.file); if(c && c.hq) c.dn = x.dn; });
+    if(curPhotos[photoIdx] && curPhotos[photoIdx].hq) $('landmark').textContent = lmText(curPhotos[photoIdx]);
+  }); }).catch(() => {});
 }
 // 후보를 모아 10장 고르기: 고화질 도시 사진 → 꽤 큰 도시 사진 → 고화질 공용 사진 → 나머지 도시 사진 → 주변 명소
 async function refinePhotos(){
@@ -442,7 +486,7 @@ async function refinePhotos(){
 function showPhoto(i){
   if(!curPhotos.length) return;
   photoIdx = (i + curPhotos.length) % curPhotos.length;
-  $('landmark').textContent = photoName(curPhotos[photoIdx]);
+  $('landmark').textContent = lmText(curPhotos[photoIdx]);
   updateNav();
   setBackground(curPhotos[photoIdx].file);
   if(BGV.on) updateBgUI();
@@ -543,7 +587,7 @@ const uiEls = () => document.querySelectorAll('body > header.bar, body > nav.chi
 uiEls().forEach(el => el.classList.add('ui'));
 function updateBgUI(){
   const ph = curPhotos[photoIdx];
-  $('bgName').textContent = ph ? photoName(ph) : '';
+  $('bgName').textContent = ph ? lmText(ph) : '';
   $('bgCity').textContent = $('cityKo').textContent;
   $('bgCount').textContent = curPhotos.length > 1 ? (photoIdx + 1) + ' / ' + curPhotos.length : '';
   $('bgPrevBtn').hidden = $('bgNextBtn').hidden = curPhotos.length < 2;
@@ -660,7 +704,7 @@ async function landmarksAt(lat, lon, radius, ms = 14000){
   const rows = (await sparql(`SELECT ?item ?itemLabel ?itemDescription ?img ?sl ?dist ?loc WHERE {
     SERVICE wikibase:around { ?item wdt:P625 ?loc. bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral; wikibase:radius "${radius}"; wikibase:distance ?dist. }
     ?item wdt:P18 ?img; wikibase:sitelinks ?sl.
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 80`, ms))
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${wdLangs()}". } } ORDER BY DESC(?sl) LIMIT 80`, ms))
     .map(b => {
       const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
       return { id: b.item.value.split('/').pop(), name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '',
@@ -755,7 +799,8 @@ function rowsToItems(rows){
     let it = items[id];
     if(!it){
       const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
-      it = items[id] = {id, name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '', sl: +b.sl.value,
+      it = items[id] = {id, name: b.itemLabel ? b.itemLabel.value : '', own: !!b.itemLabel && isMyLang(b.itemLabel['xml:lang']),
+        desc: b.itemDescription ? b.itemDescription.value : '', dOwn: !!b.itemDescription && isMyLang(b.itemDescription['xml:lang']), sl: +b.sl.value,
         km: b.dist ? +(+b.dist.value).toFixed(1) : 0, lon: +m[1], lat: +m[2], file: '', her: false, types: []};
     }
     if(b.type){ const t = b.type.value.split('/').pop(); if(!it.types.includes(t)) it.types.push(t); }
@@ -773,35 +818,37 @@ function judgeItem(it){
   if(!cats.length && !it.her) return null;
   return cats.sort((a, b) => CAT_ORDER.indexOf(a) - CAT_ORDER.indexOf(b))[0] || 'heritage';
 }
+// 설명에 쓸 대표 종류: 명소로 고른 이유가 된 종류 (교회·박물관…)
+const mainType = (it, cat) => it.types.find(t => typeCat(t) === cat) || it.types.find(t => !typeBad(t)) || it.types[0] || '';
 // 반경 안 명소 (인기순). 반환: [{id,name,desc,lat,lon,km,sl,file,cat}]
 async function sightsAround(lat, lon, radiusKm, opt = {}){
   const r = Math.max(0.5, Math.min(25, radiusKm));
   const la = +lat.toFixed(3), lo = +lon.toFixed(3);   // 개인정보: 약 100m 단위로만 보냄
   const ck = LANG + ':' + la.toFixed(3) + ',' + lo.toFixed(3) + ':' + r.toFixed(1) + (opt.near ? 'n' : '');
-  const hit = !opt.fresh && cacheGet('sights2', ck); if(hit) return hit;
+  const hit = !opt.fresh && cacheGet('sights3', ck); if(hit) return hit;
   const rows = await sparqlPost(`SELECT ?item ?itemLabel ?itemDescription ?sl ?dist ?loc ?img ?type ?her WHERE {
     SERVICE wikibase:around { ?item wdt:P625 ?loc. bd:serviceParam wikibase:center "Point(${lo} ${la})"^^geo:wktLiteral; wikibase:radius "${r.toFixed(2)}"; wikibase:distance ?dist. }
     ?item wikibase:sitelinks ?sl. FILTER(?sl >= 1)
     ?item wdt:P31 ?type.
     OPTIONAL { ?item wdt:P18 ?img. } OPTIONAL { ?item wdt:P1435 ?her. }
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 3000`, opt.ms || 30000);
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${wdLangs()}". } } ORDER BY DESC(?sl) LIMIT 3000`, opt.ms || 30000);
   const all = rowsToItems(rows);
   const pick = () => {
     const seenN = new Set();
     return all.filter(it => {
       const cat = judgeItem(it); if(!cat) return false;
       const key = it.name.toLowerCase(); if(seenN.has(key)) return false; seenN.add(key);
-      it.cat = cat; return true;
-    }).map(it => ({...it, score: it.sl + (it.file ? 3 : 0) + (it.her ? 4 : 0) + (opt.near ? 30 * Math.max(0, 1 - it.km / r) : 0)}))   // 지도·내 위치 기준이면 가까울수록 위로
+      it.cat = cat; it.t = mainType(it, cat); return true;
+    }).map(it => ({...it, desc: it.dOwn ? it.desc : '', score: it.sl + (it.file ? 3 : 0) + (it.her ? 4 : 0) + (opt.near ? 30 * Math.max(0, 1 - it.km / r) : 0)}))   // 지도·내 위치 기준이면 가까울수록 위로
       .sort((a, b) => b.score - a.score || a.km - b.km).slice(0, 400);
   };
   let list = pick();
   // 처음 보는 종류가 있으면 분류 후 다시 고름 (분류는 이 기기에 저장되어 다음부터 빠름)
   const unknown = all.filter(it => it.sl >= 3).flatMap(it => it.types).filter(t => !typeKnown(t));
   if(unknown.length && opt.onMore){
-    (classifying = classifyTypes(unknown)).then(ch => { if(ch){ const l2 = pick(); if(l2.length !== list.length){ cacheSet('sights2', ck, l2, 30); opt.onMore(l2); } } }).catch(() => {});
+    (classifying = classifyTypes(unknown)).then(ch => { if(ch){ const l2 = pick(); if(l2.length !== list.length){ cacheSet('sights3', ck, l2, 30); opt.onMore(l2); } } }).catch(() => {});
   }
-  if(list.length) cacheSet('sights2', ck, list, 30);
+  if(list.length) cacheSet('sights3', ck, list, 30);
   return list;
 }
 
@@ -1070,10 +1117,10 @@ async function localizeCity(city){
   const lw = labels[city.q] && labels[city.q].w;
   if(lw) $('wikiLink').href = 'https://' + LG.wiki() + '.wikipedia.org/wiki/' + encodeURIComponent(lw.replace(/ /g, '_')) + (LG.variant() ? '?variant=' + LG.variant() : '');
   // 이름표가 없는 랜드마크는 한국어 이름을 번역
-  const noQ = photos.filter(p => !(p.q && labels[p.q] && labels[p.q].l));
+  const noQ = photos.filter(p => !(p.q && labels[p.q] && labels[p.q].own));
   const trNames = await translateAll(noQ.map(p => p.name.replace(/\s*\(근교\)/, '')), 'ko');
-  noQ.forEach((p, i) => { if(trNames[i] !== p.name.replace(/\s*\(근교\)/, '')) p.dn = trNames[i] + (/\(근교\)/.test(p.name) ? ' ✦' : ''); p.mtDone = true; });
-  photos.forEach(p => { if(p.q && labels[p.q] && labels[p.q].l) p.dn = labels[p.q].l + (/\(근교\)/.test(p.name) ? ' ✦' : ''); });
+  noQ.forEach((p, i) => { if(!isKo() && trNames[i] !== p.name.replace(/\s*\(근교\)/, '')) p.dn = trNames[i] + (/\(근교\)/.test(p.name) ? ' ✦' : ''); p.mtDone = true; });
+  photos.forEach(p => { if(p.q && labels[p.q] && labels[p.q].own) p.dn = labels[p.q].l + (/\(근교\)/.test(p.name) ? ' ✦' : ''); });
   if(token !== exploreToken) return;
   if(LANG !== 'en'){
     const tr = await translateAll([...ind, ...food], 'en');
@@ -1081,7 +1128,7 @@ async function localizeCity(city){
     ind = tr.slice(0, ind.length); food = tr.slice(ind.length); ind.mt = true;
   }
   renderCityInfo(city, ind, food, photos);
-  if(curPhotos.length) $('landmark').textContent = photoName(curPhotos[photoIdx]);
+  if(curPhotos.length) $('landmark').textContent = lmText(curPhotos[photoIdx]);
 }
 
 async function explore(city){
@@ -1129,7 +1176,9 @@ async function explore(city){
       })();
       if(token !== exploreToken) return;
       if(!w){ $('cityInfo').innerHTML = '<p>' + esc(t('noInfo')) + '</p>'; return; }
-      $('cityTitle').textContent = w.title;
+      const foreign = LANG !== 'en' && /^https:\/\/en\./.test(w.url);
+      if(foreign && w.extract){ const [ex] = await translateAll([w.extract], 'en'); if(token !== exploreToken) return; w.extract = ex; }
+      $('cityTitle').textContent = foreign ? $('cityKo').textContent : w.title;
       $('wikiLink').href = w.url; $('wikiLink').hidden = false;
       $('cityInfo').innerHTML = `<p>${esc(w.extract || t('noIntro'))}</p>`;
     }catch(e){ if(token === exploreToken) $('cityInfo').innerHTML = '<p>' + esc(t('infoFail')) + '</p>'; }
@@ -1160,7 +1209,7 @@ function addSights(list){
 let tileClassify = null;
 async function loadTile(spec, ix, iy){
   const key = LANG + ':' + spec.d + ':' + ix + ':' + iy;
-  const hit = cacheGet('stile', key); if(hit){ addSights(hit); return; }
+  const hit = cacheGet('stile2', key); if(hit){ addSights(hit); return; }
   const f = n => (Math.round(n * 100) / 100).toFixed(2);
   const w = ix * spec.d, s = Math.max(-85, iy * spec.d), e = w + spec.d, n = Math.min(85, s + spec.d);
   const rows = await sparqlPost(`SELECT ?item ?itemLabel ?itemDescription ?sl ?loc ?img ?type ?her WHERE {
@@ -1168,15 +1217,16 @@ async function loadTile(spec, ix, iy){
     ?item wikibase:sitelinks ?sl. FILTER(?sl >= ${spec.sl})
     ?item wdt:P31 ?type.
     OPTIONAL { ?item wdt:P18 ?img. } OPTIONAL { ?item wdt:P1435 ?her. }
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 3000`, 45000);
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${wdLangs()}". } } ORDER BY DESC(?sl) LIMIT 3000`, 45000);
+  if(!key.startsWith(LANG + ':')) return;   // 받는 사이 언어가 바뀜
   const all = rowsToItems(rows);
   const keep = [];
-  all.forEach(it => { const cat = judgeItem(it); if(cat && isFinite(it.lat)) keep.push({id: it.id, name: it.name, desc: (it.desc || '').slice(0, 80), sl: it.sl, lat: it.lat, lon: it.lon, file: it.file, her: it.her, cat}); });
+  all.forEach(it => { const cat = judgeItem(it); if(cat && isFinite(it.lat)) keep.push({id: it.id, name: it.name, own: it.own, t: mainType(it, cat), desc: it.dOwn ? it.desc.slice(0, 80) : '', sl: it.sl, lat: it.lat, lon: it.lon, file: it.file, her: it.her, cat}); });
   // 처음 보는 장소 종류는 뒤에서 분류해 두고 다음부터 반영
   const unknown = all.filter(it => it.sl >= 3).flatMap(it => it.types).filter(t => !typeKnown(t));
   if(unknown.length && !tileClassify) tileClassify = classifyTypes(unknown).catch(() => {}).finally(() => { tileClassify = null; });
-  cacheSet('stile', key, keep, 40);
-  addSights(keep);
+  cacheSet('stile2', key, keep, 40);
+  if(key.startsWith(LANG + ':')) addSights(keep);
 }
 // 위경도 → 지도 픽셀 (MapLibre와 같은 계산: 한 변 512px × 2^줌)
 function merc(lon, lat, z){
@@ -1221,12 +1271,51 @@ function nearVisible(v){
   const cells = new Map(), names = new Set(), out = [];
   for(const x of SIGHTS.values()){
     if(x.lat < v.s || x.lat > v.n || x.lon < v.w || x.lon > v.e) continue;
-    const sc = x.sl + (x.file ? 3 : 0) + (x.her ? 4 : 0);
+    const sc = x.sl + (x.file ? 3 : 0) + (x.her ? 4 : 0) + (x.own || giftName(x.id) ? 20 : 0);   // 한 칸 안에서는 설정 언어 이름이 있는 곳 먼저
     const [px, py] = merc(x.lon, x.lat, v.z), k = Math.floor(px / NEAR_CELL) + ',' + Math.floor(py / NEAR_CELL);
     const o = cells.get(k); if(!o || o.sc < sc) cells.set(k, {x, sc});
   }
   [...cells.values()].sort((a, b) => b.sc - a.sc).forEach(o => { const n = o.x.name.toLowerCase(); if(!names.has(n)){ names.add(n); out.push(o.x); } });
   return out.slice(0, nearMax(v.z));
+}
+// 종류별 대표 항목: 장소 종류 이름이 그 언어로 없을 때 대신 쓰는 큰 분류 (교회·박물관·공원…)
+const CAT_Q = {}; Object.entries(OK_ROOTS).forEach(([q, c]) => { CAT_Q[c] ||= q; });
+Object.assign(CAT_Q, {mosque: 'Q32815', church: 'Q16970', castle: 'Q23413', tower: 'Q12518', lake: 'Q23397', park: 'Q22698', mountain: 'Q8502', theatre: 'Q24354', shop: 'Q11315', heritage: 'Q210272', temple: 'Q44539', oldtown: 'Q123705'});
+const typeWord = x => { const m = wdMemKey === 'wdl3_' + LANG ? wdMem : {}; for(const q of [x.t, CAT_Q[x.cat]]) if(q && m[q] && m[q].own) return cap1(m[q].l); return ''; };
+const cap1 = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s;
+/* 명소 이름: ① 설정 언어 이름 → ② 자동 번역 → ③ 장소 종류(예: '교회') + 원래 이름은 작게
+   ok = 설정한 언어로 된 고유 이름이 있음 */
+const giftName = q => { const g = window.NEON_NAMES; return (g && g[LANG] && g[LANG][q]) || ''; };
+const nearName = x => {
+  if(x.own) return {main: x.name, ok: true};
+  const g = giftName(x.id); if(g) return {main: g, ok: true};   // 미리 만들어 둔 이름
+  const m = mtGet(x.name); if(m) return {main: m, ok: true, mt: true};
+  const w = typeWord(x);
+  return w ? {main: w, sub: nearPend ? '' : x.name, ok: false} : {main: nearPend ? '…' : x.name, ok: false};
+};
+let nearPend = false, nearLocP = null, nearLocAgain = false;
+// 화면에 보이는 명소만 이름·종류를 설정 언어로 채움
+function localizeNear(){
+  if(nearLocP){ nearLocAgain = true; return; }
+  const lg = LANG, list = NEAR.list.slice();
+  const m = wdMemKey === 'wdl3_' + LANG ? wdMem : {};
+  const types = [...new Set(list.filter(x => !x.own || !x.desc).flatMap(x => [x.t, CAT_Q[x.cat]]))].filter(q => q && !m[q] && !typeAsked.has(lg + q));
+  const names = [...new Set(list.filter(x => !x.own && !giftName(x.id) && !mtGet(x.name) && !mtNo.has(mtBucket('en') + x.name)).map(x => x.name))];
+  const canMt = lg !== 'en' && names.length && Date.now() >= mtOff;
+  if(!types.length && !canMt) return;
+  nearPend = !!canMt;
+  nearLocP = (async () => {
+    if(types.length){ await wdLabels(types); types.forEach(q => typeAsked.add(lg + q)); if(LANG === lg) paintNear(); }
+    if(canMt){
+      armTranslator();
+      for(let i = 0; i < names.length && LANG === lg && Date.now() >= mtOff; i += 8){ await translateAll(names.slice(i, i + 8), 'en'); if(LANG === lg) paintNear(); }
+    }
+  })().catch(() => {}).finally(() => { nearLocP = null; nearPend = false; paintNear(); if(nearLocAgain){ nearLocAgain = false; localizeNear(); } else harvestMap(); });
+}
+const typeAsked = new Set();
+function paintNear(){
+  renderNear(NEAR.list, nearLoading(), !tileSpec(viewNow().z)); drawNearPins();
+  const p = curPhotos[photoIdx]; if(p && p.x){ $('landmark').textContent = lmText(p); if(BGV.on) updateBgUI(); }
 }
 let nearTimer = 0;
 function scheduleNear(){ if(!nearTimer) nearTimer = setTimeout(() => { nearTimer = 0; refreshNear(); }, 120); }
@@ -1237,6 +1326,7 @@ function refreshNear(){
   NEAR.list = spec ? nearVisible(v) : [];
   renderNear(NEAR.list, loading, !spec);
   drawNearPins();
+  localizeNear();
   // 내 주변인데 명소가 거의 없으면 한 단계씩 넓혀 봄 (최대 3번)
   if(NEAR.mode === 'me' && mainMap && !loading && NEAR.list.length < 5 && v.z > 11 && NEAR.autoOut < 3){
     NEAR.autoOut++; mainMap.easeTo({zoom: v.z - 1, duration: 400});
@@ -1259,7 +1349,8 @@ function renderNear(list, loading, tooFar){
   $('nearList').innerHTML = list.map((x, i) => {
     const pic = x.file ? `<img loading="lazy" alt="" src="${esc(thumbOf(x.file, 160))}">` : `<span class="nico" aria-hidden="true">${CAT_ICON[x.cat] || '📍'}</span>`;
     const d = +kmBetween(from, x).toFixed(1);
-    return `<li data-i="${i}" tabindex="0"${x.id === NEAR.sel ? ' class="on"' : ''}><span class="n">${i + 1}</span>${pic}<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${d}km</small></div></li>`;
+    const nm = nearName(x), ds = x.desc || (nm.ok ? typeWord(x) : '');
+    return `<li data-i="${i}" tabindex="0"${nm.mt ? ` title="${esc(x.name)}"` : ''}${x.id === NEAR.sel ? ' class="on"' : ''}><span class="n">${i + 1}</span>${pic}<div><b>${esc(nm.main)}</b><small>${nm.sub ? '<bdi>' + esc(nm.sub) + '</bdi> · ' : ''}${esc(ds)}${ds ? ' · ' : ''}${d}km</small></div></li>`;
   }).join('');
 }
 $('nearList').addEventListener('click', e => {
@@ -1271,7 +1362,7 @@ $('nearList').addEventListener('click', e => {
   if(mainMap) mainMap.flyTo({center: [x.lon, x.lat], zoom: Math.max(mainMap.getZoom(), 14)});
   if(x.file){
     const i = curPhotos.findIndex(p => p.file === x.file);
-    if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, dn: x.name, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
+    if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, x, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
   }
 });
 $('nearList').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.click(); });
@@ -1354,7 +1445,7 @@ let tipsData = null, tipKey = 'See';
 function renderTips(tp){
   tipsData = tp;
   if(!tp){ $('tipList').innerHTML = '<li class="muted">' + esc(t('tipsNone')) + '</li>'; return; }
-  $('tipsLink').href = tp.url; $('tipsLink').hidden = false; $('tipsLink').textContent = tp.title + ' ↗';
+  $('tipsLink').href = tp.url; $('tipsLink').hidden = false; $('tipsLink').textContent = (LANG === 'en' ? tp.title : $('cityKo').textContent) + ' ↗';
   $('tipsTr').href = 'https://translate.google.com/translate?sl=en&tl=' + encodeURIComponent(LG.mt()) + '&u=' + encodeURIComponent(tp.url);
   $('tipsTr').hidden = LANG === 'en';
   if(!(tp.cats[tipKey] || []).length) tipKey = ['See', 'Do', 'Eat'].find(k => (tp.cats[k] || []).length) || 'See';
@@ -1363,21 +1454,28 @@ function renderTips(tp){
 function drawTips(){
   [...$('tipTabs').children].forEach(b => { const on = b.dataset.k === tipKey; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
   const items = ((tipsData && tipsData.cats[tipKey]) || []).slice(0, 5);
-  const draw = () => { $('tipList').innerHTML = items.length ? items.map(x =>
-    `<li><b>${esc(x.dn || x.name)}${(x.dn && x.dn !== x.name) ? ' <small>(' + esc(x.name) + ')</small>' : x.alt ? ' <small>(' + esc(x.alt) + ')</small>' : ''}</b>${x.content ? `<span>${esc(x.dc || x.content)}</span>` : ''}</li>`).join('') +
-    (items.some(x => x.dc) ? `<li class="muted mt">${esc(t('mtNote'))}</li>` : '')
+  const en = LANG === 'en', key = tipKey, data = tipsData;
+  let pend = !en;
+  const nm = x => en ? x.name : x.dn || mtGet(x.name), body = x => en ? x.content : mtGet(x.content);
+  const draw = () => { $('tipList').innerHTML = items.length ? items.map(x => {
+      const n = nm(x), c = x.content ? body(x) : '';
+      return `<li${!en && n ? ` title="${esc(x.name)}"` : ''}><b>${esc(n || (pend ? '…' : x.name))}</b>${c ? `<span>${esc(c)}</span>` : ''}</li>`; }).join('') +
+    (!en && items.some(x => (x.content && mtGet(x.content)) || (!x.dn && mtGet(x.name))) ? `<li class="muted mt">${esc(t('mtNote'))}</li>` : '')
     : '<li class="muted">' + esc(t('tipsCatNone')) + '</li>'; };
   draw();
-  if(LANG === 'en' || !items.length || items.done) return;
-  const key = tipKey, data = tipsData;
+  if(en || !items.length) return;
+  const lg = LANG, live = () => key === tipKey && data === tipsData && LANG === lg;
   (async () => {
     const lab = await wdLabels(items.map(x => /^Q\d+$/.test(x.q) ? x.q : null));
-    items.forEach(x => { const l = lab[x.q]; if(l && l.own && l.l) x.dn = l.l; });
-    const need = items.filter(x => x.content && !x.dc);
-    if(need.length){ const tr = await translateAll(need.map(x => x.content), 'en'); need.forEach((x, i) => { if(tr[i] !== x.content) x.dc = tr[i]; }); }
-    items.done = true;
-    if(key === tipKey && data === tipsData) draw();
-  })();
+    if(LANG !== lg) return;
+    items.forEach(x => { const l = lab[x.q]; x.dn = l && l.own ? l.l : ''; });
+    if(live()) draw();
+    armTranslator();
+    await translateAll(items.filter(x => !x.dn).map(x => x.name), 'en');   // 이름 먼저
+    if(live()) draw();
+    await translateAll(items.filter(x => x.content).map(x => x.content), 'en');
+    pend = false; if(live()) draw();
+  })().catch(() => { pend = false; if(live()) draw(); });
 }
 $('tipTabs').addEventListener('click', e => { const b = e.target.closest('.tab'); if(!b) return; tipKey = b.dataset.k; drawTips(); });
 
@@ -1912,16 +2010,73 @@ function warmMap(){
 }
 // 스타일이 준비될 때까지 최대 2.5초만 기다림 (늦으면 원래 주소로 바로 시작)
 const mapReady = () => Promise.all([loadMapLib(), Promise.race([loadMapStyle(), new Promise(r => setTimeout(r, 2500))])]);
+/* 지도 글자도 설정한 언어로: ① 지도 자료의 그 언어 이름 → ② 현지 이름이 이미 그 언어 글자(서울 지도 + 한국어) → ③ 자동 번역
+   셋 다 없으면 다른 나라 글자를 보여 주는 대신 비워 둠. 로마자를 쓰는 언어는 마지막에 로마자 표기 사용 */
+const TILE_LANG = {'zh-CN': ['zh-Hans', 'zh'], 'zh-TW': ['zh-Hant', 'zh'], nb: ['no'], km: [], lo: [], my: [], mn: [], ms: [], fil: []};
+const mapDict = {}; const liveMaps = new Set();
+function mapTextField(){
+  const own = (TILE_LANG[LANG] || [LANG]).map(l => ['get', 'name:' + l]), r = scriptOf();
+  const latin = [['get', 'name_en'], ['get', 'name:latin'], ['get', 'name_int']];
+  if(LANG === 'en') return ['to-string', ['coalesce', ['get', 'name:en'], ...latin]];
+  if(!r) return ['to-string', ['coalesce', ...own, ['case', ['has', 'name:nonlatin'], ['get', 'name_en'], ['get', 'name:latin']], ...latin]];
+  const nm = ['to-string', ['get', 'name']], tail = own.length ? [] : latin;
+  return ['to-string', ['coalesce', ...own,
+    ['case', ['all', ['>=', nm, String.fromCharCode(r[0])], ['<', nm, String.fromCharCode(r[1])]], ['get', 'name'], ['get', nm, ['literal', mapDict[LANG] || {}]]], ...tail]];
+}
+const isNameLayer = l => l.layout && l.layout['text-field'] && !/shield/.test(l.id);
+function applyMapLang(m){
+  const f = mapTextField();
+  (m.getStyle().layers || []).forEach(l => { if(isNameLayer(l)) m.setLayoutProperty(l.id, 'text-field', f); });
+}
+function relabelMaps(){ liveMaps.forEach(m => { try{ if(m.isStyleLoaded() || m._neonReady) applyMapLang(m); }catch(e){} }); }
+// 지도에 보이는 지명 가운데 설정 언어 이름이 없는 것을 번역해서 채움 (큰 도시부터. 길 이름은 기기 안 번역이 될 때만)
+let harvestT = 0, harvesting = false;
+function harvestMap(){ clearTimeout(harvestT); harvestT = setTimeout(harvestNow, 700); }
+async function harvestNow(){
+  const own = TILE_LANG[LANG] || [LANG];
+  if(!mainMap || !mainMap._neonReady || !scriptOf() || !own.length || harvesting || nearLocP) return;
+  harvesting = true;
+  const lg = LANG, dict = mapDict[lg] ||= {};
+  try{
+    const src = Object.keys(mainMap.getStyle().sources).find(k => mainMap.getSource(k).type === 'vector'); if(!src) return;
+    const b = mainMap.getBounds(), dev = !!(await deviceTranslator('en')), found = new Map();
+    const take = (layer, max) => {
+      const got = new Map();
+      mainMap.querySourceFeatures(src, {sourceLayer: layer}).forEach(ft => {
+        const p = ft.properties, n = p.name; if(!n || got.has(n) || dict[n] || own.some(l => p['name:' + l]) || inMyScript(n[0])) return;
+        const g = ft.geometry; if(layer === 'place' && !(g.type === 'Point' && b.contains(g.coordinates))) return;
+        got.set(n, {n, s: p.name_en || p['name:latin'] || n, r: p.rank || 99});
+      });
+      [...got.values()].sort((x, y) => x.r - y.r).slice(0, max).forEach(o => found.set(o.n, o));
+    };
+    take('place', dev ? 60 : 10); take('water_name', dev ? 20 : 3);
+    if(dev && mainMap.getZoom() >= 12) take('transportation_name', 80);
+    const list = [...found.values()]; if(!list.length) return;
+    armTranslator();
+    await translateAll(list.map(o => o.s), 'en');
+    let ch = 0; list.forEach(o => { const r = lg === LANG && mtGet(o.s); if(r){ dict[o.n] = r; ch++; } });
+    if(ch && lg === LANG) relabelMaps();
+  }catch(e){} finally { harvesting = false; }
+}
+let rtlSet = false;
+function setRtl(){   // 아랍어·페르시아어·히브리어 글자를 바르게 이어 쓰기
+  if(rtlSet || LG.dir !== 'rtl' || !maplibregl.setRTLTextPlugin) return; rtlSet = true;
+  try{ const r = maplibregl.setRTLTextPlugin(new URL('vendor/rtl-text.js', document.baseURI).href, false); if(r && r.catch) r.catch(() => {}); }catch(e){}
+}
 function makeMap(el, lat, lon, zoom){
   if(typeof maplibregl === 'undefined'){ mapStatus = t('mapNoLib'); mapMsg(el, esc(t('mapNoLib'))); return null; }
-  let m;
+  let m, st = CFG.mapStyle;
+  setRtl();
+  if(mapStyleObj){ st = JSON.parse(JSON.stringify(mapStyleObj)); const f = mapTextField(); st.layers.forEach(l => { if(isNameLayer(l)) l.layout['text-field'] = f; }); }
   try{
-    m = new maplibregl.Map({ container: el, style: mapStyleObj ? JSON.parse(JSON.stringify(mapStyleObj)) : CFG.mapStyle, center: [lon, lat], zoom,
+    m = new maplibregl.Map({ container: el, style: st, center: [lon, lat], zoom,
       attributionControl: {compact: true}, dragRotate: false, pitchWithRotate: false,
       fadeDuration: 0, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) });   // 글자 서서히 나타나기 끔, 초고해상도 화면에서도 2배까지만
   }catch(e){ mapStatus = 'WebGL off'; mapMsg(el, esc(t('mapNoGL'))); return null; }
   m.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
   m.touchZoomRotate.disableRotation();
+  liveMaps.add(m); const made = LANG;
+  m.once('style.load', () => { m._neonReady = true; if(typeof st === 'string' || made !== LANG) applyMapLang(m); });
   let ok = false;
   m.on('load', () => { ok = true; mapStatus = 'OK'; clearMapMsg(el); });
   m.on('error', e => { if(!ok){ mapStatus = 'tiles.openfreemap.org ✕'; mapMsg(el, esc(t('mapFail'))); } });
@@ -1938,6 +2093,7 @@ if(!WIDGET && 'IntersectionObserver' in window){
   const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList, mainMapOpt); } }, {rootMargin: '1200px'});
   io.observe($('mainMap'));
 } else mainMapSeen = true;
+const viewKey = () => { const c = mainMap.getCenter(); return LANG + mainMap.getZoom().toFixed(1) + c.lng.toFixed(2) + c.lat.toFixed(2); };
 function renderMainMap(){
   if(WIDGET) return;   // 위젯 모드에선 지도를 만들지 않아 가볍게
   if(!mainMapSeen || mainMap) return;
@@ -1951,6 +2107,7 @@ function renderMainMap(){
   // 움직임이 끝날 때마다 그 범위를 채움 (사람이 직접 움직였는지도 구분)
   let userMove = false;
   mainMap.on('movestart', e => { userMove = !!(e && e.originalEvent); });
+  mainMap.on('idle', () => { if(mainMap._harvZ !== viewKey()){ mainMap._harvZ = viewKey(); harvestMap(); } });
   mainMap.on('moveend', () => { const u = userMove; userMove = false; onMapMoved(u); });
   startTiles();
 }
@@ -1968,11 +2125,11 @@ function drawNearPins(){
     keep.add(x.id);
     let mk = pinById.get(x.id);
     if(!mk){
-      const el = pinEl('', '', x.name);
+      const el = pinEl('', '', nearName(x).main);
       el.addEventListener('click', () => { const j = NEAR.list.findIndex(y => y.id === x.id); const li = $('nearList').querySelector(`li[data-i="${j}"]`); if(li){ li.click(); li.scrollIntoView({block: 'nearest', behavior: 'smooth'}); } });
       mk = new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap); mk._nearId = x.id; pinById.set(x.id, mk);
     }
-    const el = mk.getElement(), n = String(i + 1);
+    const el = mk.getElement(), n = String(i + 1); el.title = nearName(x).main;
     if(el.textContent !== n) el.textContent = n;
     el.classList.toggle('sm', i >= 12); el.classList.toggle('on', x.id === NEAR.sel);
   });
@@ -2378,7 +2535,19 @@ function applyLangChoice(choice){
   try{ const u = new URL(location.href); if(u.searchParams.has('lang')){ u.searchParams.delete('lang'); history.replaceState(null, '', u.toString()); } }catch(e){}
   renderStatic(); localizePicks(); renderSaved(); renderChips(); renderHistory(); renderThemeBtn();
   tipKey = 'See'; [...$('tipTabs').children].forEach(b => b.classList.toggle('on', b.dataset.k === 'See'));
+  // 이전 언어로 받아 둔 명소·지도 글자를 비우고 새 언어로 다시
+  SIGHTS.clear(); NEAR.list = []; Object.keys(tileState).forEach(k => delete tileState[k]);
+  pinById.forEach(m => m.remove()); pinById.clear(); if(homePin){ homePin.remove(); homePin = null; }
+  if(typeof maplibregl !== 'undefined') setRtl(); relabelMaps();
   shownKey = null; load();
+  // 직접 검색해 고른 지역 이름도 새 언어로 (좌표가 가까운 같은 곳만)
+  if(!matchCity(current)){
+    const at = current, lg = LANG;
+    getJSON(API.geo(at.name), 8000).then(d => {
+      const g = (d.results || []).map(x => ({x, d: km(at, {lat: x.latitude, lon: x.longitude})})).filter(o => o.d < 15).sort((a, b) => a.d - b.d)[0];
+      if(g && current === at && LANG === lg && g.x.name !== at.name){ at.name = g.x.name; store.set('current', at); shownKey = null; load(); }
+    }).catch(() => {});
+  }
   closeLang();
   toast(LG.byCode[LANG].name);
 }

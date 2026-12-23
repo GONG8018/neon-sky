@@ -2,7 +2,7 @@
    - 앱 화면 파일은 미리 저장해 두고(오프라인에서도 열림)
    - 날씨 데이터는 서비스워커가 저장하지 않고, 앱이 지역별 마지막 값을 시각과 함께 보여줍니다.
    - 지도(OpenFreeMap)는 따로 저장해 두어 두 번째부터는 바로 그려집니다 (앱을 업데이트해도 지우지 않음). */
-const VERSION = 'neon-sky-v28';
+const VERSION = 'neon-sky-v29';
 const MAPC = 'neon-sky-map';   // 지도 저장소 (버전과 상관없이 유지)
 const MAP_MAX = 800;           // 지도 조각 최대 개수 (약 20~40MB)
 const PHOTO_MAX = 80;   // 사진 캐시가 끝없이 커지지 않게 (약 30~40MB 이내)
