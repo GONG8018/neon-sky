@@ -747,6 +747,32 @@ async function classifyTypes(types){
   store.set('stypes', stCache);
   return true;
 }
+// SPARQL 결과 → 장소 목록 (한 장소에 종류가 여러 개면 한 줄로 합침)
+function rowsToItems(rows){
+  const items = {};
+  rows.forEach(b => {
+    const id = b.item.value.split('/').pop();
+    let it = items[id];
+    if(!it){
+      const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
+      it = items[id] = {id, name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '', sl: +b.sl.value,
+        km: b.dist ? +(+b.dist.value).toFixed(1) : 0, lon: +m[1], lat: +m[2], file: '', her: false, types: []};
+    }
+    if(b.type){ const t = b.type.value.split('/').pop(); if(!it.types.includes(t)) it.types.push(t); }
+    if(b.img && !it.file){ const f = decodeURIComponent(b.img.value.split('/').pop()); if(!/\.(svg|png|gif|tiff?)$/i.test(f)) it.file = f; }
+    if(b.her) it.her = true;
+  });
+  return Object.values(items);
+}
+// 구경할 만한 곳인지 판단 → 종류(cat) 또는 null
+function judgeItem(it){
+  if(!it.name || /^Q\d+$/.test(it.name) || it.name.includes(':') || NOT_SIGHT_NAME.test(it.name) || NOT_SIGHT_NAME.test(it.desc)) return null;
+  const cats = it.types.map(typeCat).filter(Boolean), bad = it.types.some(typeBad);
+  if(!cats.length && it.sl >= 8 && it.types.some(t => NEIGHBOURHOOD.has(t))) cats.push('oldtown');   // 북촌 한옥마을·몽마르트르처럼 이름난 동네
+  if(bad && !it.her && it.sl < 15) return null;   // 아파트·사무용 건물 등 (63빌딩처럼 아주 유명하면 남김)
+  if(!cats.length && !it.her) return null;
+  return cats.sort((a, b) => CAT_ORDER.indexOf(a) - CAT_ORDER.indexOf(b))[0] || 'heritage';
+}
 // 반경 안 명소 (인기순). 반환: [{id,name,desc,lat,lon,km,sl,file,cat}]
 async function sightsAround(lat, lon, radiusKm, opt = {}){
   const r = Math.max(0.5, Math.min(25, radiusKm));
@@ -759,31 +785,13 @@ async function sightsAround(lat, lon, radiusKm, opt = {}){
     ?item wdt:P31 ?type.
     OPTIONAL { ?item wdt:P18 ?img. } OPTIONAL { ?item wdt:P1435 ?her. }
     SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 3000`, opt.ms || 30000);
-  const items = {};
-  rows.forEach(b => {
-    const id = b.item.value.split('/').pop();
-    let it = items[id];
-    if(!it){
-      const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(b.loc.value) || [];
-      it = items[id] = {id, name: b.itemLabel ? b.itemLabel.value : '', desc: b.itemDescription ? b.itemDescription.value : '', sl: +b.sl.value,
-        km: +(+b.dist.value).toFixed(1), lon: +m[1], lat: +m[2], file: '', her: false, types: []};
-    }
-    if(b.type){ const t = b.type.value.split('/').pop(); if(!it.types.includes(t)) it.types.push(t); }
-    if(b.img && !it.file){ const f = decodeURIComponent(b.img.value.split('/').pop()); if(!/\.(svg|png|gif|tiff?)$/i.test(f)) it.file = f; }
-    if(b.her) it.her = true;
-  });
-  const all = Object.values(items);
+  const all = rowsToItems(rows);
   const pick = () => {
     const seenN = new Set();
     return all.filter(it => {
-      if(!it.name || /^Q\d+$/.test(it.name) || it.name.includes(':') || NOT_SIGHT_NAME.test(it.name) || NOT_SIGHT_NAME.test(it.desc)) return false;
-      const cats = it.types.map(typeCat).filter(Boolean), bad = it.types.some(typeBad);
-      if(!cats.length && it.sl >= 8 && it.types.some(t => NEIGHBOURHOOD.has(t))) cats.push('oldtown');   // 북촌 한옥마을·몽마르트르처럼 이름난 동네
-      if(bad && !it.her && it.sl < 15) return false;   // 아파트·사무용 건물 등 (63빌딩처럼 아주 유명하면 남김)
-      if(!cats.length && !it.her) return false;
+      const cat = judgeItem(it); if(!cat) return false;
       const key = it.name.toLowerCase(); if(seenN.has(key)) return false; seenN.add(key);
-      it.cat = cats.sort((a, b) => CAT_ORDER.indexOf(a) - CAT_ORDER.indexOf(b))[0] || 'heritage';
-      return true;
+      it.cat = cat; return true;
     }).map(it => ({...it, score: it.sl + (it.file ? 3 : 0) + (it.her ? 4 : 0) + (opt.near ? 30 * Math.max(0, 1 - it.km / r) : 0)}))   // 지도·내 위치 기준이면 가까울수록 위로
       .sort((a, b) => b.score - a.score || a.km - b.km).slice(0, 400);
   };
@@ -1081,7 +1089,7 @@ async function explore(city){
   $('nearList').innerHTML = '<li class="muted">' + esc(t('findingNear')) + '</li>';
   $('tipList').innerHTML = '<li class="muted">' + esc(t('findingTips')) + '</li>';
   $('tipsLink').hidden = true;
-  renderMainMap([]);
+  nearGoCity(city, false);
 
   // ① 주변 명소 (도시 반경 · 인기순 · 최대 120곳)
   loadCityNear(city, here).then(list => {
@@ -1092,7 +1100,7 @@ async function explore(city){
     else if(!city) $('landmark').textContent = t('nearNone');
   }).catch(e => {
     if(token !== exploreToken) return;
-    $('nearList').innerHTML = '<li class="muted">' + esc(t('nearFail', {e: e.message})) + '</li>';
+    if(!NEAR.list.length && !nearLoading()) $('nearList').innerHTML = '<li class="muted">' + esc(t('nearFail', {e: e.message})) + '</li>';
     if(!city) $('landmark').textContent = t('landmarksFail');
   });
 
@@ -1128,95 +1136,175 @@ async function explore(city){
   }
 }
 
-/* 주변 명소 화면: 도시 기준 → 지도를 움직이면 그 지역 → '내 주변 명소'(동의 후) */
-const NEAR = {mode: 'city', list: [], shown: 12, center: null, token: 0, label: ''};
-const NEAR_STEP = 12;
+/* 주변 명소: 지도에 보이는 범위가 곧 검색 범위
+   - 축소하면 넓은 지역(근교 도시 포함)의 유명한 곳, 확대하면 작은 명소까지
+   - 지도를 일정한 칸(타일)으로 나눠 위키데이터에서 받고, 받은 칸은 이 기기에 저장해 다시 받지 않음
+   - 화면을 64px 칸으로 나눠 칸마다 가장 유명한 곳 1개만 보여서 한 동네(종로·강남)에 몰리지 않게 함
+   - 보낼 때는 지도 칸의 모서리 좌표만 보내므로 내 정확한 위치는 보내지 않음 */
+const NEAR = {mode: 'city', list: [], label: '', me: null, sel: null, autoOut: 0, token: 0};
+const NEAR_ZOOM = 10;        // 도시를 처음 볼 때 (서울이면 서울 전체 + 가까운 근교)
+// 한 화면 최대 명소 수: 축소할수록 많이(넓은 지역), 확대할수록 적게 (줌 8 → 80곳, 10 → 60, 12 → 40, 14 → 20)
+const nearMax = z => Math.round(Math.max(15, Math.min(80, 80 - (z - 8) * 10)));
+const NEAR_CELL = matchMedia('(max-width: 600px)').matches ? 50 : 64;   // 화면을 나누는 칸 크기(px): 칸마다 1곳 (폰은 지도가 작아 칸도 작게)
 const kmBetween = (a, b) => km(a, b);
-function nearModeText(){
+const SIGHTS = new Map();    // 지금까지 받은 명소 (id → 장소)
+const tileState = {};        // 'ok' | 'load' | 실패한 시각
+let tileQueue = [], tileBusy = 0;
+// 줌에 따라 칸 크기(도)와 최소 유명도(위키백과 언어 수)
+function tileSpec(z){
+  return z >= 12 ? {d: 0.1, sl: 1} : z >= 10 ? {d: 0.3, sl: 2} : z >= 8 ? {d: 1, sl: 6} : z >= 6 ? {d: 3, sl: 20} : z >= 4.5 ? {d: 6, sl: 50} : null;
+}
+function addSights(list){
+  list.forEach(x => { const o = SIGHTS.get(x.id); if(!o || (!o.file && x.file)) SIGHTS.set(x.id, Object.assign({}, o, x)); });
+}
+let tileClassify = null;
+async function loadTile(spec, ix, iy){
+  const key = LANG + ':' + spec.d + ':' + ix + ':' + iy;
+  const hit = cacheGet('stile', key); if(hit){ addSights(hit); return; }
+  const f = n => (Math.round(n * 100) / 100).toFixed(2);
+  const w = ix * spec.d, s = Math.max(-85, iy * spec.d), e = w + spec.d, n = Math.min(85, s + spec.d);
+  const rows = await sparqlPost(`SELECT ?item ?itemLabel ?itemDescription ?sl ?loc ?img ?type ?her WHERE {
+    SERVICE wikibase:box { ?item wdt:P625 ?loc. bd:serviceParam wikibase:cornerSouthWest "Point(${f(w)} ${f(s)})"^^geo:wktLiteral; wikibase:cornerNorthEast "Point(${f(e)} ${f(n)})"^^geo:wktLiteral. }
+    ?item wikibase:sitelinks ?sl. FILTER(?sl >= ${spec.sl})
+    ?item wdt:P31 ?type.
+    OPTIONAL { ?item wdt:P18 ?img. } OPTIONAL { ?item wdt:P1435 ?her. }
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "${WD_LANG[LANG] || LANG},mul,en". } } ORDER BY DESC(?sl) LIMIT 3000`, 45000);
+  const all = rowsToItems(rows);
+  const keep = [];
+  all.forEach(it => { const cat = judgeItem(it); if(cat && isFinite(it.lat)) keep.push({id: it.id, name: it.name, desc: (it.desc || '').slice(0, 80), sl: it.sl, lat: it.lat, lon: it.lon, file: it.file, her: it.her, cat}); });
+  // 처음 보는 장소 종류는 뒤에서 분류해 두고 다음부터 반영
+  const unknown = all.filter(it => it.sl >= 3).flatMap(it => it.types).filter(t => !typeKnown(t));
+  if(unknown.length && !tileClassify) tileClassify = classifyTypes(unknown).catch(() => {}).finally(() => { tileClassify = null; });
+  cacheSet('stile', key, keep, 40);
+  addSights(keep);
+}
+// 위경도 → 지도 픽셀 (MapLibre와 같은 계산: 한 변 512px × 2^줌)
+function merc(lon, lat, z){
+  const S = 512 * 2 ** z, la = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
+  return [(lon + 180) / 360 * S, (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * S];
+}
+function viewNow(){
+  if(mainMap){
+    const b = mainMap.getBounds(), c = mainMap.getCenter();
+    return {z: mainMap.getZoom(), w: b.getWest(), e: b.getEast(), s: b.getSouth(), n: b.getNorth(), cx: c.lng, cy: c.lat};
+  }
+  // 지도가 아직 없으면: 지금 도시를 처음 줌으로 본 것과 같은 범위
+  const el = $('mainMap'), W = el.clientWidth || 400, H = el.clientHeight || 400, z = NEAR_ZOOM, S = 512 * 2 ** z;
+  const [x, y] = merc(current.lon, current.lat, z);
+  const lonOf = px => px / S * 360 - 180, latOf = py => 180 / Math.PI * Math.atan(Math.sinh(Math.PI - 2 * Math.PI * py / S));
+  return {z, w: lonOf(x - W / 2), e: lonOf(x + W / 2), n: latOf(y - H / 2), s: latOf(y + H / 2), cx: current.lon, cy: current.lat};
+}
+function startTiles(){
+  const v = viewNow(), spec = tileSpec(v.z);
+  tileQueue = [];
+  if(spec){
+    const d = spec.d, out = [];
+    for(let ix = Math.floor(v.w / d); ix * d < v.e; ix++)
+      for(let iy = Math.floor(Math.max(-85, v.s) / d); iy * d < Math.min(85, v.n); iy++)
+        out.push({spec, ix, iy, dist: Math.hypot((ix + 0.5) * d - v.cx, (iy + 0.5) * d - v.cy)});
+    tileQueue = out.sort((a, b) => a.dist - b.dist).slice(0, 36);   // 화면 가운데 칸부터
+  }
+  pumpTiles(); scheduleNear();
+}
+function tileKey(tl){ return LANG + ':' + tl.spec.d + ':' + tl.ix + ':' + tl.iy; }
+function pumpTiles(){
+  while(tileBusy < 4 && tileQueue.length){
+    const tl = tileQueue.shift(), key = tileKey(tl), st = tileState[key];
+    if(st === 'ok' || st === 'load' || (typeof st === 'number' && Date.now() - st < 60000)) continue;
+    tileState[key] = 'load'; tileBusy++;
+    loadTile(tl.spec, tl.ix, tl.iy).then(() => { tileState[key] = 'ok'; }, () => { tileState[key] = Date.now(); })
+      .finally(() => { tileBusy--; scheduleNear(); pumpTiles(); });
+  }
+}
+// 화면 칸마다 가장 유명한 곳 1개 → 유명한 순
+function nearVisible(v){
+  const cells = new Map(), names = new Set(), out = [];
+  for(const x of SIGHTS.values()){
+    if(x.lat < v.s || x.lat > v.n || x.lon < v.w || x.lon > v.e) continue;
+    const sc = x.sl + (x.file ? 3 : 0) + (x.her ? 4 : 0);
+    const [px, py] = merc(x.lon, x.lat, v.z), k = Math.floor(px / NEAR_CELL) + ',' + Math.floor(py / NEAR_CELL);
+    const o = cells.get(k); if(!o || o.sc < sc) cells.set(k, {x, sc});
+  }
+  [...cells.values()].sort((a, b) => b.sc - a.sc).forEach(o => { const n = o.x.name.toLowerCase(); if(!names.has(n)){ names.add(n); out.push(o.x); } });
+  return out.slice(0, nearMax(v.z));
+}
+let nearTimer = 0;
+function scheduleNear(){ if(!nearTimer) nearTimer = setTimeout(() => { nearTimer = 0; refreshNear(); }, 120); }
+function nearLoading(){ return tileBusy > 0 || tileQueue.some(tl => { const st = tileState[tileKey(tl)]; return st !== 'ok' && typeof st !== 'number'; }); }
+function refreshNear(){
+  if(WIDGET) return;
+  const v = viewNow(), spec = tileSpec(v.z), loading = nearLoading();
+  NEAR.list = spec ? nearVisible(v) : [];
+  renderNear(NEAR.list, loading, !spec);
+  drawNearPins();
+  // 내 주변인데 명소가 거의 없으면 한 단계씩 넓혀 봄 (최대 3번)
+  if(NEAR.mode === 'me' && mainMap && !loading && NEAR.list.length < 5 && v.z > 11 && NEAR.autoOut < 3){
+    NEAR.autoOut++; mainMap.easeTo({zoom: v.z - 1, duration: 400});
+  }
+}
+function nearModeText(loading, tooFar){
+  if(tooFar) return t('nearZoomIn');
   const n = NEAR.list.length;
   const base = NEAR.mode === 'me' ? t('nearModeMe') : NEAR.mode === 'area' ? t('nearModeArea') : t('nearModeCity', {city: NEAR.label || ''});
-  return base + (n ? ' · ' + t('nearCount', {n}) : '');
+  return base + (n ? ' · ' + t('nearCount', {n}) : '') + (loading ? ' · ' + t('nearSearching') : '');
 }
 function setNearStatus(txt){ $('nearMode').textContent = txt; $('nearReset').hidden = NEAR.mode === 'city'; }
-function renderNear(list){
-  NEAR.list = list || [];
-  if(!NEAR.list.length){ $('nearList').innerHTML = '<li class="muted">' + esc(t('nearNone')) + '</li>'; $('nearMore').hidden = true; setNearStatus(nearModeText()); return; }
-  const show = NEAR.list.slice(0, NEAR.shown);
-  $('nearList').innerHTML = show.map((x, i) => {
+function renderNear(list, loading, tooFar){
+  setNearStatus(nearModeText(loading, tooFar));
+  if(!list.length){
+    $('nearList').innerHTML = '<li class="muted">' + esc(tooFar ? t('nearZoomIn') : loading ? t('findingNear') : t('nearNone')) + '</li>';
+    return;
+  }
+  const from = NEAR.me || {lat: current.lat, lon: current.lon};
+  $('nearList').innerHTML = list.map((x, i) => {
     const pic = x.file ? `<img loading="lazy" alt="" src="${esc(thumbOf(x.file, 160))}">` : `<span class="nico" aria-hidden="true">${CAT_ICON[x.cat] || '📍'}</span>`;
-    const d = NEAR.center ? +kmBetween(NEAR.center, x).toFixed(1) : x.km;
-    return `<li data-i="${i}" tabindex="0"><span class="n">${i + 1}</span>${pic}<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${d}km</small></div></li>`;
+    const d = +kmBetween(from, x).toFixed(1);
+    return `<li data-i="${i}" tabindex="0"${x.id === NEAR.sel ? ' class="on"' : ''}><span class="n">${i + 1}</span>${pic}<div><b>${esc(x.name)}</b><small>${esc(x.desc || '')}${x.desc ? ' · ' : ''}${d}km</small></div></li>`;
   }).join('');
-  const rest = NEAR.list.length - show.length;
-  $('nearMore').hidden = rest <= 0;
-  if(rest > 0) $('nearMore').textContent = t('nearMore', {n: Math.min(rest, NEAR_STEP)}) + ' (' + show.length + '/' + NEAR.list.length + ')';
-  setNearStatus(nearModeText());
 }
-$('nearMore').addEventListener('click', () => { NEAR.shown += NEAR_STEP; renderNear(NEAR.list); renderMainMap(NEAR.list, {keepView: true}); });
 $('nearList').addEventListener('click', e => {
   const li = e.target.closest('li[data-i]'); if(!li) return;
   const x = NEAR.list[+li.dataset.i]; if(!x) return;
+  NEAR.sel = x.id;
   [...$('nearList').children].forEach(c => c.classList.toggle('on', c === li));
-  if(mainMap){ NEAR.quiet = true; mainMap.flyTo({center: [x.lon, x.lat], zoom: Math.max(mainMap.getZoom(), 14)}); }
-  const pin = mainMarkers.find(m => m._nearI === +li.dataset.i); mainMarkers.forEach(m => m.getElement().classList.toggle('on', m === pin));
+  mainMarkers.forEach(m => m.getElement().classList.toggle('on', m._nearId === x.id));
+  if(mainMap) mainMap.flyTo({center: [x.lon, x.lat], zoom: Math.max(mainMap.getZoom(), 14)});
   if(x.file){
     const i = curPhotos.findIndex(p => p.file === x.file);
     if(i >= 0) showPhoto(i); else { const p = {file: x.file, name: x.name, dn: x.name, sight: true, pinned: true}; pinnedPhotos.push(p); curPhotos.push(p); showPhoto(curPhotos.length - 1); restartRotation(); }
   }
 });
 $('nearList').addEventListener('keydown', e => { if(e.key === 'Enter') e.target.click(); });
-// 도시 기준 명소
-async function loadCityNear(city, here){
-  const tok = ++NEAR.token;
-  NEAR.mode = 'city'; NEAR.shown = NEAR_STEP; NEAR.center = {lat: here.lat, lon: here.lon};
+// 도시를 고르면: 그 도시를 처음 줌으로 보여 주고 칸별로 명소를 받음
+function nearGoCity(city, fly){
+  NEAR.token++; NEAR.mode = 'city'; NEAR.me = null; NEAR.sel = null; NEAR.autoOut = 0;
   NEAR.label = city ? $('cityKo').textContent : (current.name || '');
-  const radius = city ? Math.min(city.r || 10, 20) : 8;
-  const live = () => tok === NEAR.token && NEAR.mode === 'city';
-  const onMore = l => { if(live()){ renderNear(l); renderMainMap(l); } };
-  // 큰 도시(베를린·뉴욕·모스크바 등)는 도시 전체 검색이 20~40초 걸릴 때가 있어서,
-  // 중심 5km를 먼저 보여 주고 전체 결과가 오면 바꿈. 실패하면 반경을 줄여 한 번 더.
-  let done = false;
-  const quick = radius > 5 ? sightsAround(here.lat, here.lon, 5, {ms: 25000})
-    .then(l => { if(!done && l.length && live()){ renderNear(l); renderMainMap(l); } return l; }).catch(() => []) : null;
-  let list;
-  try{ list = await sightsAround(here.lat, here.lon, radius, {onMore, ms: 45000}); }
-  catch(e){
-    try{ list = await sightsAround(here.lat, here.lon, Math.max(3, radius / 2), {onMore, ms: 35000}); }
-    catch(e2){ list = quick ? await quick : []; if(!list.length) throw e2; }
+  if(meMarker){ meMarker.remove(); meMarker = null; }
+  if(mainMap){
+    mainMap.stop();
+    if(fly) mainMap.flyTo({center: [current.lon, current.lat], zoom: NEAR_ZOOM}); else mainMap.jumpTo({center: [current.lon, current.lat], zoom: NEAR_ZOOM});
   }
-  done = true;
-  if(list.length < 5){ try{ const wide = await sightsAround(here.lat, here.lon, 25, {onMore}); const ids = new Set(list.map(x => x.id)); list = list.concat(wide.filter(x => !ids.has(x.id))); }catch(e){} }
-  if(tok !== NEAR.token) return null;
-  renderNear(list); renderMainMap(list);
+  startTiles();
+}
+// 배경 사진용으로 도시 중심 반경의 명소도 받아 둠 (지도 목록에도 합쳐짐)
+async function loadCityNear(city, here){
+  const radius = city ? Math.min(city.r || 10, 20) : 8;
+  let list;
+  try{ list = await sightsAround(here.lat, here.lon, radius, {ms: 45000}); }
+  catch(e){ list = await sightsAround(here.lat, here.lon, Math.max(3, radius / 2), {ms: 35000}); }
+  addSights(list); scheduleNear();
   return list;
 }
-// 지도를 움직이면 그 영역의 명소
+// 지도를 움직일 때마다(사람이 직접 움직였으면 '지도에 보이는 곳'으로) 그 범위를 다시 채움
 let areaTimer = null;
-function onMapMoved(){
+function onMapMoved(byUser){
   if(!mainMap || WIDGET) return;
+  if(byUser && NEAR.mode === 'city') NEAR.mode = 'area';
   clearTimeout(areaTimer);
-  areaTimer = setTimeout(async () => {
-    const z = mainMap.getZoom();
-    if(z < 9){ setNearStatus(t('nearZoomIn')); return; }
-    const c = mainMap.getCenter(), b = mainMap.getBounds();
-    const r = Math.min(25, kmBetween({lat: c.lat, lon: c.lng}, {lat: b.getNorth(), lon: b.getEast()}));
-    const tok = ++NEAR.token;
-    NEAR.mode = 'area'; NEAR.center = {lat: c.lat, lon: c.lng}; NEAR.shown = 20;
-    setNearStatus(t('nearSearching'));
-    const inView = l => l.filter(x => b.contains([x.lon, x.lat]));
-    try{
-      const more = l => { if(tok === NEAR.token){ renderNear(inView(l)); renderMainMap(inView(l), {keepView: true}); } };
-      const list = inView(await sightsAround(c.lat, c.lng, r, {near: true, onMore: more}).catch(() => tok === NEAR.token ? sightsAround(c.lat, c.lng, Math.max(2, r / 2), {near: true, onMore: more}) : []));
-      if(tok !== NEAR.token) return;
-      renderNear(list); renderMainMap(list, {keepView: true});
-    }catch(e){ if(tok === NEAR.token) setNearStatus(t('nearFail', {e: e.message})); }
-  }, 700);
+  areaTimer = setTimeout(startTiles, 250);
 }
-$('nearReset').addEventListener('click', () => {
-  NEAR.token++; NEAR.mode = 'city'; NEAR.meMoved = false;
-  if(meMarker){ meMarker.remove(); meMarker = null; }
-  loadCityNear(matchCity(current), {lat: current.lat, lon: current.lon});
-});
+$('nearReset').addEventListener('click', () => nearGoCity(matchCity(current), true));
+window.NEON_NEAR = () => ({map: mainMap, NEAR, tileState, startTiles});   // 점검용
 /* 위치 정보: 먼저 우리 화면에서 동의를 묻고(필수), 동의하면 브라우저에 위치를 요청 */
 let geoResolve = null, meMarker = null;
 function askGeoConsent(){
@@ -1249,23 +1337,17 @@ async function getMyPosition(){
 }
 $('nearMe').addEventListener('click', async () => {
   const me = await getMyPosition(); if(!me) return;
-  const tok = ++NEAR.token;
-  NEAR.mode = 'me'; NEAR.meMoved = false; NEAR.center = me; NEAR.shown = 20;
+  NEAR.token++; NEAR.mode = 'me'; NEAR.me = me; NEAR.sel = null; NEAR.autoOut = 0;
   setNearStatus(t('nearSearching'));
-  if(mainMap){
+  $('mainMap').scrollIntoView({behavior: 'smooth', block: 'center'});
+  const go = () => {
+    if(!mainMap) return;
     if(meMarker) meMarker.remove();
     meMarker = new maplibregl.Marker({element: pinEl('me mine', '', t('nearModeMe'))}).setLngLat([me.lon, me.lat]).addTo(mainMap);
-    NEAR.quiet = true; mainMap.flyTo({center: [me.lon, me.lat], zoom: 14});
-  }
-  $('mainMap').scrollIntoView({behavior: 'smooth', block: 'center'});
-  try{
-    const more = l => { if(tok === NEAR.token){ renderNear(l); renderMainMap(l, {keepView: true}); } };
-    const list = await sightsAround(me.lat, me.lon, 3, {near: true, onMore: more}).catch(() => sightsAround(me.lat, me.lon, 2, {near: true, onMore: more}));
-    if(tok !== NEAR.token) return;
-    let l = list;
-    if(l.length < 5){ try{ l = await sightsAround(me.lat, me.lon, 10, {near: true}); }catch(e){} }
-    renderNear(l); renderMainMap(l, {keepView: true});
-  }catch(e){ if(tok === NEAR.token) setNearStatus(t('nearFail', {e: e.message})); }
+    mainMap.flyTo({center: [me.lon, me.lat], zoom: 14});
+  };
+  if(mainMap) go(); else { mainMapSeen = true; renderMainMap(); let n = 0; const wait = () => { if(mainMap) go(); else if(++n < 30) setTimeout(wait, 300); }; wait(); }
+  startTiles();
 });
 
 let tipsData = null, tipKey = 'See';
@@ -1807,11 +1889,36 @@ function loadMapLib(){
   });
   return mapLibP;
 }
+// 지도 스타일: 한 번 받아서 이 앱에 필요 없는 층(지도 자체 상점 아이콘·3D 건물·터널·일방통행 화살표 등)을 빼고 씀
+// → 그릴 층이 111개 → 55개로 줄어 휴대폰에서 더 가볍게 그려짐 (명소는 우리 번호 핀으로 보여 줌)
+const MAP_DROP = /^(natural_earth|tunnel_|.*_hatching$|road_one_way|road_area_pattern|building-3d|poi_|highway-shield|road_shield|aeroway_taxiway|landuse_(pitch|track|cemetery|hospital|school)|landcover_(ice|wetland|sand)|park_outline|bridge_.*casing|highway-name-path|waterway_other|label_other)/;
+let mapStyleObj = null, mapStyleP = null;
+function loadMapStyle(){
+  if(mapStyleObj) return Promise.resolve(mapStyleObj);
+  if(mapStyleP) return mapStyleP;
+  mapStyleP = fetch(CFG.mapStyle).then(r => r.ok ? r.json() : Promise.reject(new Error(r.status))).then(st => {
+    st.layers = st.layers.filter(l => !MAP_DROP.test(l.id));
+    if(!st.layers.some(l => l.source === 'natural_earth')) delete st.sources.natural_earth;
+    Object.values(st.sources).forEach(src => { if(src.url) fetch(src.url).catch(() => {}); });   // 지도 조각 목록도 미리
+    return (mapStyleObj = st);
+  }).catch(() => { mapStyleP = null; return null; });
+  return mapStyleP;
+}
+// 위쪽 날씨를 보는 동안(브라우저가 한가할 때) 지도 프로그램·스타일을 미리 받아 둠 → 지도까지 내려오면 바로 그려짐
+function warmMap(){
+  if(WIDGET) return;
+  const go = () => { loadMapStyle(); loadMapLib().catch(() => {}); };
+  if('requestIdleCallback' in window) requestIdleCallback(go, {timeout: 3000}); else setTimeout(go, 1500);
+}
+// 스타일이 준비될 때까지 최대 2.5초만 기다림 (늦으면 원래 주소로 바로 시작)
+const mapReady = () => Promise.all([loadMapLib(), Promise.race([loadMapStyle(), new Promise(r => setTimeout(r, 2500))])]);
 function makeMap(el, lat, lon, zoom){
   if(typeof maplibregl === 'undefined'){ mapStatus = t('mapNoLib'); mapMsg(el, esc(t('mapNoLib'))); return null; }
   let m;
   try{
-    m = new maplibregl.Map({ container: el, style: CFG.mapStyle, center: [lon, lat], zoom, attributionControl: {compact: true}, dragRotate: false, pitchWithRotate: false });
+    m = new maplibregl.Map({ container: el, style: mapStyleObj ? JSON.parse(JSON.stringify(mapStyleObj)) : CFG.mapStyle, center: [lon, lat], zoom,
+      attributionControl: {compact: true}, dragRotate: false, pitchWithRotate: false,
+      fadeDuration: 0, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) });   // 글자 서서히 나타나기 끔, 초고해상도 화면에서도 2배까지만
   }catch(e){ mapStatus = 'WebGL off'; mapMsg(el, esc(t('mapNoGL'))); return null; }
   m.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
   m.touchZoomRotate.disableRotation();
@@ -1828,40 +1935,49 @@ let mainMap = null, mainMarkers = [];
 let mainMapList = [], mainMapSeen = false, mainMapOpt = {};
 // 메인 지도는 화면에 가까워졌을 때 처음 만들어요
 if(!WIDGET && 'IntersectionObserver' in window){
-  const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList, mainMapOpt); } }, {rootMargin: '400px'});
+  const io = new IntersectionObserver(es => { if(es.some(e => e.isIntersecting)){ io.disconnect(); mainMapSeen = true; renderMainMap(mainMapList, mainMapOpt); } }, {rootMargin: '1200px'});
   io.observe($('mainMap'));
 } else mainMapSeen = true;
-function renderMainMap(list, opt = {}){
+function renderMainMap(){
   if(WIDGET) return;   // 위젯 모드에선 지도를 만들지 않아 가볍게
-  mainMapList = list; mainMapOpt = opt;
-  if(!mainMapSeen) return;
-  if(typeof maplibregl === 'undefined'){
-    loadMapLib().then(() => renderMainMap(mainMapList, mainMapOpt), () => makeMap($('mainMap'), current.lat, current.lon, 12));
+  if(!mainMapSeen || mainMap) return;
+  if(typeof maplibregl === 'undefined' || (!mapStyleObj && !renderMainMap.waited)){
+    renderMainMap.waited = true;
+    mapReady().then(() => renderMainMap(), () => makeMap($('mainMap'), current.lat, current.lon, NEAR_ZOOM));
     return;
   }
-  if(!mainMap){
-    mainMap = makeMap($('mainMap'), current.lat, current.lon, 12); if(!mainMap) return;
-    // 사람이 직접 움직였을 때만 그 지역 명소를 다시 찾음 (자동 이동·목록 클릭 이동은 제외)
-    let userMove = false;
-    mainMap.on('movestart', e => { userMove = !!(e && e.originalEvent); });
-    mainMap.on('moveend', () => { if(userMove){ userMove = false; onMapMoved(); } });
-  }
-  mainMarkers.forEach(m => m.remove()); mainMarkers = [];
-  if(NEAR.mode !== 'me') mainMarkers.push(new maplibregl.Marker({element: pinEl('me', '', t('meHere'))}).setLngLat([current.lon, current.lat]).addTo(mainMap));
-  const pts = [[current.lon, current.lat]];
-  list.slice(0, Math.min(NEAR.shown, 60)).forEach((x, i) => {
-    if(!isFinite(x.lat)) return;
-    const el = pinEl(i >= 12 ? 'sm' : '', i + 1, x.name);
-    el.onclick = () => { const li = $('nearList').querySelector(`li[data-i="${i}"]`); if(li){ li.click(); li.scrollIntoView({block: 'nearest', behavior: 'smooth'}); } };
-    const mk = new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap); mk._nearI = i;
-    mainMarkers.push(mk);
-    if(i < 12) pts.push([x.lon, x.lat]);
+  const c = NEAR.me || {lat: current.lat, lon: current.lon};
+  mainMap = makeMap($('mainMap'), c.lat, c.lon, NEAR.me ? 14 : NEAR_ZOOM); if(!mainMap) return;
+  // 움직임이 끝날 때마다 그 범위를 채움 (사람이 직접 움직였는지도 구분)
+  let userMove = false;
+  mainMap.on('movestart', e => { userMove = !!(e && e.originalEvent); });
+  mainMap.on('moveend', () => { const u = userMove; userMove = false; onMapMoved(u); });
+  startTiles();
+}
+// 지도 핀: 목록과 같은 번호 (앞 12곳은 크게, 나머지는 작게)
+// 목록이 바뀔 때마다 핀 수십 개를 지우고 새로 만들면 휴대폰에서 버벅여서, 그대로인 핀은 두고 바뀐 것만 고침
+const pinById = new Map(); let homePin = null;
+function drawNearPins(){
+  if(!mainMap || typeof maplibregl === 'undefined') return;
+  if(NEAR.mode !== 'me'){
+    if(!homePin) homePin = new maplibregl.Marker({element: pinEl('me', '', t('meHere'))});
+    homePin.setLngLat([current.lon, current.lat]).addTo(mainMap);
+  } else if(homePin) homePin.remove();
+  const keep = new Set();
+  NEAR.list.forEach((x, i) => {
+    keep.add(x.id);
+    let mk = pinById.get(x.id);
+    if(!mk){
+      const el = pinEl('', '', x.name);
+      el.addEventListener('click', () => { const j = NEAR.list.findIndex(y => y.id === x.id); const li = $('nearList').querySelector(`li[data-i="${j}"]`); if(li){ li.click(); li.scrollIntoView({block: 'nearest', behavior: 'smooth'}); } });
+      mk = new maplibregl.Marker({element: el}).setLngLat([x.lon, x.lat]).addTo(mainMap); mk._nearId = x.id; pinById.set(x.id, mk);
+    }
+    const el = mk.getElement(), n = String(i + 1);
+    if(el.textContent !== n) el.textContent = n;
+    el.classList.toggle('sm', i >= 12); el.classList.toggle('on', x.id === NEAR.sel);
   });
-  if(opt.keepView) return;
-  if(pts.length > 1){
-    const b = pts.reduce((bb, p) => bb.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
-    mainMap.fitBounds(b, {padding: 40, maxZoom: 14, duration: 600});
-  } else mainMap.jumpTo({center: [current.lon, current.lat], zoom: 12});
+  for(const [id, mk] of pinById) if(!keep.has(id)){ mk.remove(); pinById.delete(id); }
+  mainMarkers = [...pinById.values()];
 }
 
 // 지역 고르기 지도
@@ -1872,7 +1988,7 @@ function initMap(){
   if(gmap) return;
   const key = gKey();
   if(!key && typeof maplibregl === 'undefined'){
-    loadMapLib().then(initMap, () => { makeMap($('map'), current.lat, current.lon, 11); });
+    mapReady().then(initMap, () => { makeMap($('map'), current.lat, current.lon, 11); });
     return;
   }
   if(key){
@@ -2270,6 +2386,7 @@ $('langList').addEventListener('click', e => { const b = e.target.closest('butto
 $('langAuto').onclick = () => switchLang('auto');
 renderStatic(); localizePicks();
 
-load();
+// 날씨가 화면에 뜬 뒤에 지도 준비물을 미리 받음 (날씨 표시를 늦추지 않도록)
+load().finally(() => setTimeout(warmMap, 1200));
 if(!WIDGET && !store.get('current', null) && !placeFromURL()) setTimeout(() => toast(t('setTip')), 1400);
 }
